@@ -1,0 +1,6 @@
+{
+  "name": "Battleship",
+  "description": "Tactical naval Battleship game with single-player bot matches and online multiplayer with friends via Google Sign-In.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

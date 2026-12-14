@@ -1,0 +1,345 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidUserProfile(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 50 &&
+             data.email is string && data.email.size() >= 3 && data.email.size() <= 120 &&
+             data.friendCode is string && data.friendCode.size() >= 4 && data.friendCode.size() <= 16 &&
+             data.wins is int && data.wins >= 0 && data.wins <= 100000 &&
+             data.losses is int && data.losses >= 0 && data.losses <= 100000 &&
+             data.gamesPlayed is int && data.gamesPlayed >= 0 && data.gamesPlayed <= 200000 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidDirectoryEntry(data) {
+      return data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 50 &&
+             data.friendCode is string && data.friendCode.size() >= 4 && data.friendCode.size() <= 16 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidFriendship(data) {
+      return data.memberUids is list && data.memberUids.size() == 2 &&
+             data.memberUids[0] is string && data.memberUids[1] is string &&
+             data.requesterUid is string && data.requesterUid.size() >= 1 && data.requesterUid.size() <= 128 &&
+             data.recipientUid is string && data.recipientUid.size() >= 1 && data.recipientUid.size() <= 128 &&
+             data.requesterUid != data.recipientUid &&
+             data.requesterUid in data.memberUids &&
+             data.recipientUid in data.memberUids &&
+             data.requesterName is string && data.requesterName.size() >= 1 && data.requesterName.size() <= 50 &&
+             data.recipientName is string && data.recipientName.size() >= 1 && data.recipientName.size() <= 50 &&
+             data.requesterCode is string && data.requesterCode.size() >= 4 && data.requesterCode.size() <= 16 &&
+             data.recipientCode is string && data.recipientCode.size() >= 4 && data.recipientCode.size() <= 16 &&
+             (data.status == 'pending' || data.status == 'accepted') &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidRoomCode(data) {
+      return data.matchId is string && data.matchId.size() >= 1 && data.matchId.size() <= 128 &&
+             data.hostUid is string && data.hostUid.size() >= 1 && data.hostUid.size() <= 128 &&
+             data.hostName is string && data.hostName.size() >= 1 && data.hostName.size() <= 50 &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidMatch(data) {
+      return data.hostUid is string && data.hostUid.size() >= 1 && data.hostUid.size() <= 128 &&
+             data.hostName is string && data.hostName.size() >= 1 && data.hostName.size() <= 50 &&
+             data.guestUid is string && data.guestUid.size() <= 128 &&
+             data.guestName is string && data.guestName.size() <= 50 &&
+             data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 2 &&
+             data.hostUid in data.memberUids &&
+             data.roomCode is string && data.roomCode.size() >= 4 && data.roomCode.size() <= 12 &&
+             (data.status in ['waiting', 'placing', 'playing', 'finished', 'abandoned']) &&
+             data.hostReady is bool &&
+             data.guestReady is bool &&
+             data.currentTurnUid is string && data.currentTurnUid.size() >= 1 && data.currentTurnUid.size() <= 128 &&
+             data.pendingShot is string && data.pendingShot.size() <= 16 &&
+             data.pendingShotBy is string && data.pendingShotBy.size() <= 128 &&
+             data.winnerUid is string && data.winnerUid.size() <= 128 &&
+             data.shotsOnHost is list && data.shotsOnHost.size() <= 100 &&
+             (data.shotsOnHost.size() == 0 || data.shotsOnHost[0] is string) &&
+             data.shotsOnGuest is list && data.shotsOnGuest.size() <= 100 &&
+             (data.shotsOnGuest.size() == 0 || data.shotsOnGuest[0] is string) &&
+             data.hostSunkShips is list && data.hostSunkShips.size() <= 5 &&
+             (data.hostSunkShips.size() == 0 || data.hostSunkShips[0] is string) &&
+             data.guestSunkShips is list && data.guestSunkShips.size() <= 5 &&
+             (data.guestSunkShips.size() == 0 || data.guestSunkShips[0] is string) &&
+             data.hostHitsTaken is int && data.hostHitsTaken >= 0 && data.hostHitsTaken <= 17 &&
+             data.guestHitsTaken is int && data.guestHitsTaken >= 0 && data.guestHitsTaken <= 17 &&
+             data.lastActionText is string && data.lastActionText.size() <= 140 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidFleet(data) {
+      return data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+             data.ships is list && data.ships.size() == 5 &&
+             data.ships[0] is string &&
+             data.shipCells is list && data.shipCells.size() == 17 &&
+             data.shipCells[0] is string &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    // 1. Private User Profile & Stats
+    match /users/{userId} {
+      allow get, list: if isSignedIn() && request.auth.uid == userId;
+
+      allow create: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll(['userId', 'displayName', 'email', 'friendCode', 'wins', 'losses', 'gamesPlayed', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'email', 'friendCode', 'wins', 'losses', 'gamesPlayed', 'createdAt', 'updatedAt']) &&
+                       isValidUserProfile(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidUserProfile(incoming()) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'wins', 'losses', 'gamesPlayed', 'updatedAt']);
+
+      allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+    }
+
+    // 2. Exact-Key Friend Lookup Directory (No list queries allowed!)
+    match /friend_directory/{lookupId} {
+      allow get: if isSignedIn() && isValidId(lookupId);
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+                       isValidId(lookupId) &&
+                       incoming().ownerUid == request.auth.uid &&
+                       incoming().keys().hasAll(['ownerUid', 'displayName', 'friendCode', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['ownerUid', 'displayName', 'friendCode', 'createdAt', 'updatedAt']) &&
+                       isValidDirectoryEntry(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(lookupId) &&
+                       existing().ownerUid == request.auth.uid &&
+                       incoming().ownerUid == existing().ownerUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidDirectoryEntry(incoming()) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'friendCode', 'updatedAt']);
+
+      allow delete: if isSignedIn() && isValidId(lookupId) && existing().ownerUid == request.auth.uid;
+    }
+
+    // 3. Friendships & Friend Requests
+    match /friendships/{friendshipId} {
+      allow get: if isSignedIn() && isValidId(friendshipId) && request.auth.uid in existing().memberUids;
+      allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+
+      allow create: if isSignedIn() &&
+                       isValidId(friendshipId) &&
+                       incoming().requesterUid == request.auth.uid &&
+                       incoming().status == 'pending' &&
+                       incoming().keys().hasAll(['memberUids', 'requesterUid', 'recipientUid', 'requesterName', 'recipientName', 'requesterCode', 'recipientCode', 'status', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['memberUids', 'requesterUid', 'recipientUid', 'requesterName', 'recipientName', 'requesterCode', 'recipientCode', 'status', 'createdAt', 'updatedAt']) &&
+                       isValidFriendship(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(friendshipId) &&
+                       isValidFriendship(incoming()) &&
+                       request.auth.uid in existing().memberUids &&
+                       existing().status == 'pending' &&
+                       incoming().status == 'accepted' &&
+                       request.auth.uid == existing().recipientUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+
+      allow delete: if isSignedIn() && isValidId(friendshipId) && request.auth.uid in existing().memberUids;
+    }
+
+    // 4. Exact-Key Room Codes (No list queries allowed!)
+    match /room_codes/{roomCode} {
+      allow get: if isSignedIn() && isValidId(roomCode);
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+                       isValidId(roomCode) &&
+                       incoming().hostUid == request.auth.uid &&
+                       incoming().keys().hasAll(['matchId', 'hostUid', 'hostName', 'createdAt']) &&
+                       incoming().keys().hasOnly(['matchId', 'hostUid', 'hostName', 'createdAt']) &&
+                       isValidRoomCode(incoming()) &&
+                       exists(/databases/$(database)/documents/matches/$(incoming().matchId));
+
+      allow update: if false;
+
+      allow delete: if isSignedIn() && isValidId(roomCode) && existing().hostUid == request.auth.uid;
+    }
+
+    // 5. Multiplayer Battleship Matches
+    match /matches/{matchId} {
+      allow get: if isSignedIn() &&
+                    isValidId(matchId) &&
+                    (request.auth.uid in existing().memberUids ||
+                     (existing().status == 'waiting' && existing().guestUid == ''));
+
+      allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+
+      allow create: if isSignedIn() &&
+                       isValidId(matchId) &&
+                       incoming().hostUid == request.auth.uid &&
+                       incoming().hostReady == false &&
+                       incoming().guestReady == false &&
+                       incoming().hostHitsTaken == 0 &&
+                       incoming().guestHitsTaken == 0 &&
+                       incoming().shotsOnHost.size() == 0 &&
+                       incoming().shotsOnGuest.size() == 0 &&
+                       incoming().hostSunkShips.size() == 0 &&
+                       incoming().guestSunkShips.size() == 0 &&
+                       incoming().pendingShot == '' &&
+                       incoming().pendingShotBy == '' &&
+                       incoming().winnerUid == '' &&
+                       ((incoming().status == 'waiting' && incoming().guestUid == '' && incoming().guestName == '') ||
+                        (incoming().status == 'placing' && incoming().guestUid != '' && incoming().guestUid != request.auth.uid && incoming().guestUid in incoming().memberUids)) &&
+                       incoming().keys().hasAll([
+                         'hostUid', 'hostName', 'guestUid', 'guestName', 'memberUids', 'roomCode', 'status',
+                         'hostReady', 'guestReady', 'currentTurnUid', 'pendingShot', 'pendingShotBy', 'winnerUid',
+                         'shotsOnHost', 'shotsOnGuest', 'hostSunkShips', 'guestSunkShips',
+                         'hostHitsTaken', 'guestHitsTaken', 'lastActionText', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'hostUid', 'hostName', 'guestUid', 'guestName', 'memberUids', 'roomCode', 'status',
+                         'hostReady', 'guestReady', 'currentTurnUid', 'pendingShot', 'pendingShotBy', 'winnerUid',
+                         'shotsOnHost', 'shotsOnGuest', 'hostSunkShips', 'guestSunkShips',
+                         'hostHitsTaken', 'guestHitsTaken', 'lastActionText', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidMatch(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(matchId) &&
+                       isValidMatch(incoming()) &&
+                       !(existing().status in ['finished', 'abandoned']) &&
+                       incoming().hostUid == existing().hostUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         // Action 1: Guest joins open waiting room
+                         (
+                           existing().status == 'waiting' &&
+                           existing().guestUid == '' &&
+                           incoming().status == 'placing' &&
+                           incoming().guestUid == request.auth.uid &&
+                           request.auth.uid != existing().hostUid &&
+                           existing().hostUid in incoming().memberUids &&
+                           request.auth.uid in incoming().memberUids &&
+                           incoming().memberUids.size() == 2 &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['guestUid', 'guestName', 'memberUids', 'status', 'lastActionText', 'updatedAt'])
+                         ) ||
+                         // Action 2: Host marks fleet ready
+                         (
+                           request.auth.uid == existing().hostUid &&
+                           existing().status == 'placing' &&
+                           incoming().hostReady == true &&
+                           (incoming().status == 'placing' || (existing().guestReady == true && incoming().status == 'playing')) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['hostReady', 'status', 'currentTurnUid', 'lastActionText', 'updatedAt'])
+                         ) ||
+                         // Action 3: Guest marks fleet ready
+                         (
+                           existing().guestUid != '' &&
+                           request.auth.uid == existing().guestUid &&
+                           existing().status == 'placing' &&
+                           incoming().guestReady == true &&
+                           (incoming().status == 'placing' || (existing().hostReady == true && incoming().status == 'playing')) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['guestReady', 'status', 'currentTurnUid', 'lastActionText', 'updatedAt'])
+                         ) ||
+                         // Action 4: Current turn player fires a pending shot
+                         (
+                           request.auth.uid in existing().memberUids &&
+                           existing().status == 'playing' &&
+                           existing().pendingShot == '' &&
+                           existing().pendingShotBy == '' &&
+                           existing().currentTurnUid == request.auth.uid &&
+                           incoming().pendingShot != '' &&
+                           incoming().pendingShotBy == request.auth.uid &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['pendingShot', 'pendingShotBy', 'lastActionText', 'updatedAt'])
+                         ) ||
+                         // Action 5: Defender resolves pending shot
+                         (
+                           request.auth.uid in existing().memberUids &&
+                           existing().status == 'playing' &&
+                           existing().pendingShotBy != '' &&
+                           existing().pendingShotBy != request.auth.uid &&
+                           incoming().pendingShot == '' &&
+                           incoming().pendingShotBy == '' &&
+                           (incoming().status == 'playing' || (incoming().status == 'finished' && incoming().winnerUid == existing().pendingShotBy)) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'shotsOnHost', 'shotsOnGuest', 'hostSunkShips', 'guestSunkShips',
+                             'hostHitsTaken', 'guestHitsTaken', 'currentTurnUid',
+                             'pendingShot', 'pendingShotBy', 'status', 'winnerUid', 'lastActionText', 'updatedAt'
+                           ])
+                         ) ||
+                         // Action 6: Either member forfeits / abandons active match
+                         (
+                           request.auth.uid in existing().memberUids &&
+                           (existing().status in ['waiting', 'placing', 'playing']) &&
+                           incoming().status == 'abandoned' &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'winnerUid', 'lastActionText', 'updatedAt'])
+                         )
+                       );
+
+      allow delete: if isSignedIn() &&
+                       isValidId(matchId) &&
+                       request.auth.uid in existing().memberUids &&
+                       (existing().status in ['waiting', 'finished', 'abandoned']);
+
+      // 6. Private Fleet Subcollection (Strictly hidden from opponent until match finishes)
+      match /fleets/{playerUid} {
+        allow get: if isSignedIn() &&
+                      isValidId(matchId) &&
+                      isValidId(playerUid) &&
+                      (
+                        request.auth.uid == playerUid ||
+                        (
+                          get(/databases/$(database)/documents/matches/$(matchId)).data.status == 'finished' &&
+                          request.auth.uid in get(/databases/$(database)/documents/matches/$(matchId)).data.memberUids
+                        )
+                      );
+
+        allow list: if isSignedIn() && request.auth.uid == playerUid;
+
+        allow create: if isSignedIn() &&
+                         isValidId(matchId) &&
+                         isValidId(playerUid) &&
+                         request.auth.uid == playerUid &&
+                         incoming().ownerUid == request.auth.uid &&
+                         incoming().keys().hasAll(['ownerUid', 'ships', 'shipCells', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['ownerUid', 'ships', 'shipCells', 'createdAt', 'updatedAt']) &&
+                         isValidFleet(incoming()) &&
+                         exists(/databases/$(database)/documents/matches/$(matchId)) &&
+                         request.auth.uid in get(/databases/$(database)/documents/matches/$(matchId)).data.memberUids;
+
+        allow update, delete: if false;
+      }
+    }
+  }
+}

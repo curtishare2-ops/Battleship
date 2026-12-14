@@ -1,0 +1,138 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private authenticated player profile and career statistics.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "displayName": { "type": "string" },
+        "email": { "type": "string" },
+        "friendCode": { "type": "string" },
+        "wins": { "type": "integer" },
+        "losses": { "type": "integer" },
+        "gamesPlayed": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "displayName", "email", "friendCode", "wins", "losses", "gamesPlayed", "createdAt", "updatedAt"]
+    },
+    "FriendDirectoryEntry": {
+      "title": "FriendDirectoryEntry",
+      "description": "Exact-key lookup entry (code_<friendCode> or email_<sha256>) allowing signed-in users to find friends without listing all users.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string" },
+        "displayName": { "type": "string" },
+        "friendCode": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "displayName", "friendCode", "createdAt", "updatedAt"]
+    },
+    "Friendship": {
+      "title": "Friendship",
+      "description": "Two-player friend connection and request status.",
+      "type": "object",
+      "properties": {
+        "memberUids": { "type": "array" },
+        "requesterUid": { "type": "string" },
+        "recipientUid": { "type": "string" },
+        "requesterName": { "type": "string" },
+        "recipientName": { "type": "string" },
+        "requesterCode": { "type": "string" },
+        "recipientCode": { "type": "string" },
+        "status": { "type": "string", "enum": ["pending", "accepted"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["memberUids", "requesterUid", "recipientUid", "requesterName", "recipientName", "requesterCode", "recipientCode", "status", "createdAt", "updatedAt"]
+    },
+    "RoomCode": {
+      "title": "RoomCode",
+      "description": "Exact-key 6-character room code lookup pointing to a waiting multiplayer match.",
+      "type": "object",
+      "properties": {
+        "matchId": { "type": "string" },
+        "hostUid": { "type": "string" },
+        "hostName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["matchId", "hostUid", "hostName", "createdAt"]
+    },
+    "Match": {
+      "title": "Match",
+      "description": "Real-time multiplayer Battleship match state.",
+      "type": "object",
+      "properties": {
+        "hostUid": { "type": "string" },
+        "hostName": { "type": "string" },
+        "guestUid": { "type": "string" },
+        "guestName": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "roomCode": { "type": "string" },
+        "status": { "type": "string", "enum": ["waiting", "placing", "playing", "finished", "abandoned"] },
+        "hostReady": { "type": "boolean" },
+        "guestReady": { "type": "boolean" },
+        "currentTurnUid": { "type": "string" },
+        "pendingShot": { "type": "string" },
+        "pendingShotBy": { "type": "string" },
+        "winnerUid": { "type": "string" },
+        "shotsOnHost": { "type": "array" },
+        "shotsOnGuest": { "type": "array" },
+        "hostSunkShips": { "type": "array" },
+        "guestSunkShips": { "type": "array" },
+        "hostHitsTaken": { "type": "integer" },
+        "guestHitsTaken": { "type": "integer" },
+        "lastActionText": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "hostUid", "hostName", "guestUid", "guestName", "memberUids", "roomCode", "status",
+        "hostReady", "guestReady", "currentTurnUid", "pendingShot", "pendingShotBy", "winnerUid",
+        "shotsOnHost", "shotsOnGuest", "hostSunkShips", "guestSunkShips",
+        "hostHitsTaken", "guestHitsTaken", "lastActionText", "createdAt", "updatedAt"
+      ]
+    },
+    "Fleet": {
+      "title": "Fleet",
+      "description": "Private player ship placement for a multiplayer match.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string" },
+        "ships": { "type": "array" },
+        "shipCells": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "ships", "shipCells", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Authenticated user's private profile and career stats."
+    },
+    "/friend_directory/{lookupId}": {
+      "schema": { "$ref": "#/entities/FriendDirectoryEntry" },
+      "description": "Exact-key friend lookup by friendCode or SHA-256 email hash."
+    },
+    "/friendships/{friendshipId}": {
+      "schema": { "$ref": "#/entities/Friendship" },
+      "description": "Friend requests and accepted friendships between two users."
+    },
+    "/room_codes/{roomCode}": {
+      "schema": { "$ref": "#/entities/RoomCode" },
+      "description": "Exact-key lookup mapping room codes to open multiplayer matches."
+    },
+    "/matches/{matchId}": {
+      "schema": { "$ref": "#/entities/Match" },
+      "description": "Multiplayer Battleship match state."
+    },
+    "/matches/{matchId}/fleets/{playerUid}": {
+      "schema": { "$ref": "#/entities/Fleet" },
+      "description": "Private ship placement subcollection isolated per player until match ends."
+    }
+  }
+}

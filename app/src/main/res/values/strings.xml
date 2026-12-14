@@ -1,0 +1,13 @@
+<resources>
+    <string name="app_name">Battleship</string>
+    <string name="tagline">Tactical Naval Command</string>
+    <string name="sign_in_google">Sign in with Google</string>
+    <string name="play_offline_bot">Quick Play vs Bot (Offline)</string>
+    <string name="nav_bridge">Bridge</string>
+    <string name="nav_friends">Friends</string>
+    <string name="btn_battle_stations">Battle Stations</string>
+    <string name="btn_randomize">Randomize</string>
+    <string name="btn_rotate">Rotate</string>
+    <string name="btn_clear">Clear</string>
+    <string name="btn_rematch">Play Again</string>
+</resources>
