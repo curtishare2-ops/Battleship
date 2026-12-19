@@ -89,10 +89,11 @@
     const hoverPill = document.getElementById('hover-pill');
     const container = document.getElementById('canvas-container');
 
-    let THREE, OrbitControls;
+    let THREE, OrbitControls, Water;
     try {
       THREE = await import('https://esm.sh/three@0.160.0');
       ({ OrbitControls } = await import('https://esm.sh/three@0.160.0/examples/jsm/controls/OrbitControls.js'));
+      ({ Water } = await import('https://esm.sh/three@0.160.0/examples/jsm/objects/Water.js'));
     } catch (err) {
       if (window.AndroidBridge && window.AndroidBridge.onLoadError) {
         window.AndroidBridge.onLoadError('Unable to load 3D engine from esm.sh. Check your internet connection.');
@@ -249,104 +250,164 @@
     }
 
     // =========================================================================
-    // CUSTOM ANIMATED OCEAN SHADER
+    // REALISTIC THREE.JS WATER + PROCEDURAL SEAMLESS NORMAL MAP
     // =========================================================================
-    const oceanUniformsList = [];
+    const waterInstances = [];
+    let isRenderingWaterReflection = false;
 
-    function createOceanMaterial(accentHex = 0x0284c7) {
-      const uniforms = {
-        uTime: { value: 0 },
-        uDeepColor: { value: new THREE.Color(0x0c4a6e) },
-        uMidColor: { value: new THREE.Color(0x0369a1) },
-        uCrestColor: { value: new THREE.Color(accentHex) },
-        uFoamColor: { value: new THREE.Color(0xbae6fd) },
-        uSunDir: { value: new THREE.Vector3(14, 28, 16).normalize() },
-        uGridColor: { value: new THREE.Color(0x7dd3fc) },
-      };
-      oceanUniformsList.push(uniforms);
+    function createProceduralWaterNormalsTexture(size = 256) {
+      const heights = new Float32Array(size * size);
+      const tau = Math.PI * 2;
+      // Layered periodic multi-directional waves so edges wrap seamlessly with zero visible seams
+      const octaves = [
+        { kx: 2, ky: 1, amp: 0.34, phase: 0.3 },
+        { kx: -1, ky: 3, amp: 0.28, phase: 1.7 },
+        { kx: 4, ky: -2, amp: 0.20, phase: 2.9 },
+        { kx: -3, ky: -4, amp: 0.16, phase: 0.8 },
+        { kx: 6, ky: 3, amp: 0.11, phase: 4.1 },
+        { kx: -5, ky: 6, amp: 0.09, phase: 5.2 },
+        { kx: 8, ky: -5, amp: 0.06, phase: 1.2 },
+        { kx: 2, ky: -9, amp: 0.05, phase: 3.6 },
+        { kx: 11, ky: 7, amp: 0.035, phase: 2.1 },
+        { kx: -10, ky: 11, amp: 0.03, phase: 4.7 },
+      ];
 
-      return new THREE.ShaderMaterial({
-        uniforms,
-        transparent: true,
-        depthWrite: false,
-        vertexShader: `
-          uniform float uTime;
-          varying vec2 vUv;
-          varying vec3 vWorldPos;
-          varying float vHeight;
-          varying vec3 vNormalW;
-
-          float wave(vec2 p, float t) {
-            float w1 = sin(p.x * 0.65 + p.y * 0.35 + t * 1.35) * 0.055;
-            float w2 = sin(p.x * -0.45 + p.y * 0.85 + t * 1.05) * 0.04;
-            float w3 = sin((p.x + p.y) * 1.15 - t * 1.65) * 0.022;
-            return w1 + w2 + w3;
+      for (let y = 0; y < size; y++) {
+        const v = (y / size) * tau;
+        for (let x = 0; x < size; x++) {
+          const u = (x / size) * tau;
+          let h = 0;
+          for (let i = 0; i < octaves.length; i++) {
+            const o = octaves[i];
+            h += Math.sin(u * o.kx + v * o.ky + o.phase) * o.amp;
+            h += Math.cos(u * o.ky - v * o.kx + o.phase * 1.37) * (o.amp * 0.65);
           }
+          heights[y * size + x] = h;
+        }
+      }
 
-          void main() {
-            vUv = uv;
-            vec4 worldPos = modelMatrix * vec4(position, 1.0);
-            float h = wave(worldPos.xz, uTime);
-            float eps = 0.08;
-            float hx = wave(worldPos.xz + vec2(eps, 0.0), uTime);
-            float hz = wave(worldPos.xz + vec2(0.0, eps), uTime);
-            vec3 n = normalize(vec3(h - hx, eps, h - hz));
+      const canvas = document.createElement('canvas');
+      canvas.width = size;
+      canvas.height = size;
+      const ctx = canvas.getContext('2d');
+      const img = ctx.createImageData(size, size);
+      const data = img.data;
+      const strength = 2.6;
 
-            worldPos.y += h;
-            vWorldPos = worldPos.xyz;
-            vHeight = h;
-            vNormalW = n;
-            gl_Position = projectionMatrix * viewMatrix * worldPos;
-          }
-        `,
-        fragmentShader: `
-          uniform vec3 uDeepColor;
-          uniform vec3 uMidColor;
-          uniform vec3 uCrestColor;
-          uniform vec3 uFoamColor;
-          uniform vec3 uSunDir;
-          uniform vec3 uGridColor;
-          varying vec2 vUv;
-          varying vec3 vWorldPos;
-          varying float vHeight;
-          varying vec3 vNormalW;
+      for (let y = 0; y < size; y++) {
+        const ym = (y - 1 + size) % size;
+        const yp = (y + 1) % size;
+        for (let x = 0; x < size; x++) {
+          const xm = (x - 1 + size) % size;
+          const xp = (x + 1) % size;
+          const dhx = (heights[y * size + xp] - heights[y * size + xm]) * strength;
+          const dhy = (heights[yp * size + x] - heights[ym * size + x]) * strength;
+          let nx = -dhx;
+          let ny = -dhy;
+          let nz = 1.0;
+          const invLen = 1.0 / Math.hypot(nx, ny, nz);
+          nx *= invLen;
+          ny *= invLen;
+          nz *= invLen;
 
-          void main() {
-            vec3 N = normalize(vNormalW);
-            vec3 V = normalize(cameraPosition - vWorldPos);
-            vec3 L = normalize(uSunDir);
-            vec3 H = normalize(L + V);
+          const idx = (y * size + x) * 4;
+          data[idx] = Math.round((nx * 0.5 + 0.5) * 255);
+          data[idx + 1] = Math.round((ny * 0.5 + 0.5) * 255);
+          data[idx + 2] = Math.round((nz * 0.5 + 0.5) * 255);
+          data[idx + 3] = 255;
+        }
+      }
+      ctx.putImageData(img, 0, 0);
 
-            // Height-based navy trough -> cyan crest gradient
-            float hNorm = clamp((vHeight + 0.11) / 0.22, 0.0, 1.0);
-            vec3 col = mix(uDeepColor, uMidColor, smoothstep(0.0, 0.55, hNorm));
-            col = mix(col, uCrestColor, smoothstep(0.45, 0.95, hNorm));
-            col = mix(col, uFoamColor, smoothstep(0.84, 1.0, hNorm) * 0.35);
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.wrapS = THREE.RepeatWrapping;
+      tex.wrapT = THREE.RepeatWrapping;
+      tex.anisotropy = Math.min(renderer.capabilities.getMaxAnisotropy(), 4);
+      tex.needsUpdate = true;
+      return tex;
+    }
 
-            // Diffuse & crisp water specular glint
-            float diff = max(dot(N, L), 0.0);
-            float spec = pow(max(dot(N, H), 0.0), 48.0);
-            float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.0);
+    const sharedWaterNormals = createProceduralWaterNormalsTexture(256);
 
-            col *= (0.78 + 0.38 * diff);
-            col += vec3(0.75, 0.92, 1.0) * spec * 0.55;
-            col += vec3(0.14, 0.58, 0.85) * fresnel * 0.28;
+    function createTacticalGridTexture() {
+      const size = 1024;
+      const c = document.createElement('canvas');
+      c.width = size;
+      c.height = size;
+      const ctx = c.getContext('2d');
+      ctx.clearRect(0, 0, size, size);
 
-            // Crisp tactical 10x10 cell grid lines draped seamlessly on the wave surface
-            vec2 g = vUv * 10.0;
-            vec2 gridDist = abs(fract(g - 0.5) - 0.5) / fwidth(g);
-            float line = 1.0 - min(min(gridDist.x, gridDist.y), 1.0);
-            float edgeBorder = step(vUv.x, 0.008) + step(0.992, vUv.x) + step(vUv.y, 0.008) + step(0.992, vUv.y);
-            col = mix(col, uGridColor, clamp(line * 0.42 + edgeBorder * 0.55, 0.0, 0.72));
+      const step = size / GRID_SIZE;
+      // Subtle soft cell fill border & crisp tactical grid lines
+      ctx.strokeStyle = 'rgba(186, 230, 253, 0.55)';
+      ctx.lineWidth = 3;
+      for (let i = 0; i <= GRID_SIZE; i++) {
+        const p = Math.round(i * step);
+        ctx.beginPath(); ctx.moveTo(p, 0); ctx.lineTo(p, size); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(0, p); ctx.lineTo(size, p); ctx.stroke();
+      }
+      // Subtle crosshair ticks at intersections
+      ctx.strokeStyle = 'rgba(224, 242, 254, 0.78)';
+      ctx.lineWidth = 2.5;
+      for (let r = 1; r < GRID_SIZE; r++) {
+        for (let col = 1; col < GRID_SIZE; col++) {
+          const cx = col * step;
+          const cy = r * step;
+          ctx.beginPath(); ctx.moveTo(cx - 7, cy); ctx.lineTo(cx + 7, cy); ctx.stroke();
+          ctx.beginPath(); ctx.moveTo(cx, cy - 7); ctx.lineTo(cx, cy + 7); ctx.stroke();
+        }
+      }
+      const tex = new THREE.CanvasTexture(c);
+      tex.anisotropy = Math.min(renderer.capabilities.getMaxAnisotropy(), 8);
+      return tex;
+    }
 
-            // Soft vignette near board bezel
-            float edgeV = min(min(vUv.x, 1.0 - vUv.x), min(vUv.y, 1.0 - vUv.y));
-            col *= mix(0.84, 1.0, smoothstep(0.0, 0.08, edgeV));
+    const sharedGridTexture = createTacticalGridTexture();
 
-            gl_FragColor = vec4(col, 0.94);
-          }
-        `,
+    function createBoardWater() {
+      const geo = new THREE.PlaneGeometry(10.0, 10.0);
+      const water = new Water(geo, {
+        textureWidth: 512,
+        textureHeight: 512,
+        waterNormals: sharedWaterNormals,
+        sunDirection: sunLight.position.clone().normalize(),
+        sunColor: 0xfff7ed,
+        waterColor: 0x004f7c,
+        distortionScale: 2.1,
+        clipBias: 0.003,
+        fog: scene.fog !== undefined,
       });
+      water.rotation.x = -Math.PI / 2;
+      water.position.y = 0.0;
+      water.receiveShadow = true;
+      water.castShadow = false;
+      water.renderOrder = 0;
+      if (water.material && water.material.uniforms && water.material.uniforms.size) {
+        water.material.uniforms.size.value = 3.2;
+      }
+
+      // Guard against recursive onBeforeRender between two coplanar Water planes
+      const originalOnBeforeRender = water.onBeforeRender;
+      water.onBeforeRender = function (r, s, cam, g, mat, grp) {
+        if (isRenderingWaterReflection) return;
+        isRenderingWaterReflection = true;
+        const hiddenOthers = [];
+        for (const other of waterInstances) {
+          if (other !== water && other.visible) {
+            other.visible = false;
+            hiddenOthers.push(other);
+          }
+        }
+        try {
+          originalOnBeforeRender.call(water, r, s, cam, g, mat, grp);
+        } finally {
+          for (const other of hiddenOthers) other.visible = true;
+          isRenderingWaterReflection = false;
+        }
+      };
+
+      waterInstances.push(water);
+      return water;
     }
 
     // =========================================================================
@@ -528,14 +589,24 @@
       plaque.position.set(0, 0.04, 6.26);
       group.add(plaque);
 
-      // Rippling animated GLSL ocean plane (depthWrite disabled so pegs/rings always read clearly)
-      const oceanGeo = new THREE.PlaneGeometry(10.0, 10.0, 44, 44);
-      oceanGeo.rotateX(-Math.PI / 2);
-      const oceanMat = createOceanMaterial(oceanAccentHex);
-      const oceanMesh = new THREE.Mesh(oceanGeo, oceanMat);
-      oceanMesh.position.y = 0.0;
-      oceanMesh.renderOrder = 0;
+      // Realistic Three.js Water shader surface at y = 0.0
+      const oceanMesh = createBoardWater();
       group.add(oceanMesh);
+
+      // Crisp 10x10 tactical grid overlay hovering clearly above the water surface (y = 0.08)
+      const gridOverlay = new THREE.Mesh(
+        new THREE.PlaneGeometry(10.0, 10.0),
+        new THREE.MeshBasicMaterial({
+          map: sharedGridTexture,
+          transparent: true,
+          opacity: 0.85,
+          depthWrite: false,
+        })
+      );
+      gridOverlay.rotation.x = -Math.PI / 2;
+      gridOverlay.position.y = 0.08;
+      gridOverlay.renderOrder = 1;
+      group.add(gridOverlay);
 
       // Invisible flat horizontal plane for crisp raycasting
       const rayPlane = new THREE.Mesh(
@@ -543,21 +614,23 @@
         new THREE.MeshBasicMaterial({ visible: false })
       );
       rayPlane.rotation.x = -Math.PI / 2;
-      rayPlane.position.y = 0.02;
+      rayPlane.position.y = 0.04;
       group.add(rayPlane);
 
       const shipsLayer = new THREE.Group();
       const pegsLayer = new THREE.Group();
-      shipsLayer.renderOrder = 2;
+      shipsLayer.renderOrder = 3;
       pegsLayer.renderOrder = 4;
       group.add(shipsLayer);
       group.add(pegsLayer);
 
-      return { group, rayPlane, shipsLayer, pegsLayer, oceanMat, trimMeshes };
+      return { group, rayPlane, shipsLayer, pegsLayer, oceanMesh, trimMeshes };
     }
 
-    const playerBoard = createBoard(PLAYER_BOARD_X, BOARD_Z, 'FRIENDLY FLEET', 0x38bdf8, 0x0284c7);
-    const enemyBoard = createBoard(ENEMY_BOARD_X, BOARD_Z, 'ENEMY WATERS', 0x4ade80, 0x0284c7);
+    const playerBoard = createBoard(PLAYER_BOARD_X, BOARD_Z, 'FRIENDLY FLEET', 0x38bdf8, 0x004f7c);
+    const enemyBoard = createBoard(ENEMY_BOARD_X, BOARD_Z, 'ENEMY WATERS', 0x4ade80, 0x004f7c);
+    // Strict fog of war: keep enemy ships layer completely hidden until a ship sinks or game ends
+    enemyBoard.shipsLayer.visible = false;
 
     // =========================================================================
     // TACTICAL GLOWING GREEN RADAR OVERLAY (ABOVE ENEMY GRID)
@@ -621,8 +694,8 @@
 
     const radarOverlay = new THREE.Mesh(new THREE.PlaneGeometry(9.8, 9.8), radarMat);
     radarOverlay.rotation.x = -Math.PI / 2;
-    radarOverlay.position.set(0, 0.22, 0);
-    radarOverlay.renderOrder = 1;
+    radarOverlay.position.set(0, 0.10, 0);
+    radarOverlay.renderOrder = 2;
     radarOverlay.visible = false;
     enemyBoard.group.add(radarOverlay);
 
@@ -983,7 +1056,7 @@
     // =========================================================================
     // PERSISTENT HIT & MISS TACTICAL PEGS + VFX SYSTEM (ALWAYS ABOVE WAVES)
     // =========================================================================
-    const PEG_BASE_Y = 0.24; // Well above max wave crest (~0.12)
+    const PEG_BASE_Y = 0.35; // Elevated cleanly above water surface, grid (0.08), and radar (0.10)
 
     function createPegMesh(outcome) {
       const group = new THREE.Group();
@@ -1347,20 +1420,30 @@
       return { x: ship.startCol - 4.5, z: ship.startRow + (size - 1) * 0.5 - 4.5 };
     }
 
-    function syncBoardShips(board, meshMap, ships, sunkList, allowAnimateSink) {
-      const activeTypes = new Set(ships.map((s) => s.type));
+    function syncBoardShips(board, meshMap, ships, sunkList, allowAnimateSink, forceRevealAll = true) {
       const sunkTypes = new Set(sunkList.map((s) => s.type));
+      const allowedShips = forceRevealAll
+        ? ships
+        : ships.filter((s) => sunkTypes.has(s.type));
+      const activeTypes = new Set(allowedShips.map((s) => s.type));
 
-      // Remove deleted ships
+      // Remove deleted or strictly hidden ships so they never render under water or in shadow pass
       for (const [type, obj] of meshMap.entries()) {
         if (!activeTypes.has(type)) {
+          obj.visible = false;
+          obj.traverse((child) => {
+            if (child.isMesh) {
+              child.castShadow = false;
+              child.receiveShadow = false;
+            }
+          });
           board.shipsLayer.remove(obj);
           meshMap.delete(type);
         }
       }
 
-      // Add/update present ships
-      for (const ship of ships) {
+      // Add/update allowed visible ships
+      for (const ship of allowedShips) {
         let obj = meshMap.get(ship.type);
         if (!obj) {
           obj = buildShipMesh(ship.type);
@@ -1373,6 +1456,14 @@
           board.shipsLayer.add(obj);
           meshMap.set(ship.type, obj);
         }
+        const shouldShow = forceRevealAll || sunkTypes.has(ship.type);
+        obj.visible = shouldShow;
+        obj.traverse((child) => {
+          if (child.isMesh) {
+            child.castShadow = shouldShow;
+            child.receiveShadow = shouldShow;
+          }
+        });
         // Only snap if not currently dragged
         if (!(dragState && dragState.shipType === ship.type && board === playerBoard)) {
           const center = shipLocalCenter(ship);
@@ -1385,6 +1476,7 @@
           obj.userData.sunkProgress = 1;
         }
       }
+      board.shipsLayer.visible = allowedShips.length > 0;
     }
 
     function syncPegs(board, pegMap, seenSet, shots, playVfx) {
@@ -1826,20 +1918,25 @@
         const playVfx = initialSyncDone;
 
         // Player board ships & shots
-        syncBoardShips(playerBoard, playerShipMeshes, appState.playerShips || [], appState.playerSunkShips || [], playVfx);
+        syncBoardShips(playerBoard, playerShipMeshes, appState.playerShips || [], appState.playerSunkShips || [], playVfx, true);
         syncPegs(playerBoard, playerPegMeshes, seenEnemyShots, appState.enemyShots || [], playVfx);
         triggerNewSunkBursts(playerBoard, appState.playerSunkShips || [], seenSunkPlayer, playVfx);
 
-        // Enemy board: show sunk ships & full fleet once game ends
-        const enemyVisibleShips = [];
+        // STRICT FOG OF WAR: Opponent ships remain completely hidden during setup & gameplay.
+        // Only reveal a ship once it is sunk, or reveal remaining ships on VICTORY/DEFEAT.
+        const isGameOver = appState.phase === 'VICTORY' || appState.phase === 'DEFEAT';
+        const enemySunkList = appState.enemySunkShips || [];
+        const sunkEnemyTypes = new Set(enemySunkList.map((s) => s.type));
         const visibleMap = new Map();
-        for (const s of (appState.enemySunkShips || [])) visibleMap.set(s.type, s);
-        for (const s of (appState.enemyShips || [])) visibleMap.set(s.type, s);
-        for (const s of visibleMap.values()) enemyVisibleShips.push(s);
+        for (const s of enemySunkList) visibleMap.set(s.type, s);
+        if (isGameOver) {
+          for (const s of (appState.enemyShips || [])) visibleMap.set(s.type, s);
+        }
+        const enemyVisibleShips = Array.from(visibleMap.values());
 
-        syncBoardShips(enemyBoard, enemyShipMeshes, enemyVisibleShips, appState.enemySunkShips || [], playVfx);
+        syncBoardShips(enemyBoard, enemyShipMeshes, enemyVisibleShips, enemySunkList, playVfx, isGameOver);
         syncPegs(enemyBoard, enemyPegMeshes, seenPlayerShots, appState.playerShots || [], playVfx);
-        triggerNewSunkBursts(enemyBoard, appState.enemySunkShips || [], seenSunkEnemy, playVfx);
+        triggerNewSunkBursts(enemyBoard, enemySunkList, seenSunkEnemy, playVfx);
 
         // Radar overlay floats visibly above enemy grid during battle
         const showRadar = !appState.isSetup;
@@ -2006,8 +2103,12 @@
       const dt = Math.min(clock.getDelta(), 0.05);
       const time = clock.elapsedTime;
 
-      // Update GLSL waves & radar sweep
-      for (const u of oceanUniformsList) u.uTime.value = time;
+      // Update realistic Water shader ripples & radar sweep
+      for (const w of waterInstances) {
+        if (w.material && w.material.uniforms && w.material.uniforms.time) {
+          w.material.uniforms.time.value = time * 0.6;
+        }
+      }
       radarUniforms.uTime.value = time;
 
       // Gentle reticle pulse
