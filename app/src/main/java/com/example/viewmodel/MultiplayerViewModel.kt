@@ -342,6 +342,29 @@ class MultiplayerViewModel(
     }
   }
 
+  fun setPlacementOrientation(orientation: Orientation) {
+    _fleetPlacement.update { it.copy(orientation = orientation, error = null) }
+  }
+
+  fun setPlacementError(message: String?) {
+    _fleetPlacement.update { it.copy(error = message) }
+  }
+
+  fun replacePlacementShips(ships: List<PlacedShip>) {
+    _fleetPlacement.update { state ->
+      if (ships.size > ShipType.entries.size) return@update state
+      if (ships.map { it.type }.toSet().size != ships.size) return@update state
+      val checked = mutableListOf<PlacedShip>()
+      for (ship in ships) {
+        if (!FleetRules.canPlaceShip(checked, ship)) return@update state
+        checked.add(ship)
+      }
+      val nextUnplaced = ShipType.entries.firstOrNull { t -> ships.none { it.type == t } }
+        ?: state.selectedShip
+      state.copy(ships = ships, selectedShip = nextUnplaced, error = null)
+    }
+  }
+
   fun placeShipAt(coord: Coordinate) {
     _fleetPlacement.update { state ->
       val candidate = PlacedShip(state.selectedShip, coord.row, coord.col, state.orientation)

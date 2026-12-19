@@ -1,0 +1,1953 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Battleship 3D Tactical View</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-user-select: none; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #06111d;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      touch-action: none;
+    }
+    #canvas-container {
+      width: 100%;
+      height: 100%;
+      position: relative;
+      touch-action: none;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      touch-action: none;
+    }
+    #loading-overlay {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      background: radial-gradient(circle at center, #0c2238 0%, #06111d 75%);
+      color: #94a3b8;
+      font-size: 13px;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      gap: 14px;
+      transition: opacity 0.4s ease;
+      pointer-events: none;
+      z-index: 10;
+    }
+    #loading-overlay.hidden { opacity: 0; }
+    .spinner {
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      border: 2.5px solid rgba(34, 211, 238, 0.2);
+      border-top-color: #22d3ee;
+      animation: spin 0.85s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    #hover-pill {
+      position: absolute;
+      top: 10px;
+      left: 50%;
+      transform: translateX(-50%);
+      padding: 4px 12px;
+      border-radius: 999px;
+      background: rgba(13, 31, 51, 0.82);
+      border: 1px solid rgba(34, 211, 238, 0.45);
+      color: #e2e8f0;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity 0.15s ease;
+      z-index: 5;
+    }
+    #hover-pill.visible { opacity: 1; }
+  </style>
+</head>
+<body>
+  <div id="canvas-container">
+    <div id="hover-pill">A1</div>
+    <div id="loading-overlay">
+      <div class="spinner"></div>
+      <div>Initializing Naval Command…</div>
+    </div>
+  </div>
+
+  <script type="module">
+    const loadingEl = document.getElementById('loading-overlay');
+    const hoverPill = document.getElementById('hover-pill');
+    const container = document.getElementById('canvas-container');
+
+    let THREE, OrbitControls;
+    try {
+      THREE = await import('https://esm.sh/three@0.160.0');
+      ({ OrbitControls } = await import('https://esm.sh/three@0.160.0/examples/jsm/controls/OrbitControls.js'));
+    } catch (err) {
+      if (window.AndroidBridge && window.AndroidBridge.onLoadError) {
+        window.AndroidBridge.onLoadError('Unable to load 3D engine from esm.sh. Check your internet connection.');
+      }
+      loadingEl.innerHTML = '<div style="color:#f43f5e;font-weight:700;padding:0 24px;text-align:center;">3D Engine unavailable offline.<br/>Check internet connection and retry.</div>';
+      throw err;
+    }
+
+    // =========================================================================
+    // CONSTANTS & GAME CONFIG
+    // =========================================================================
+    const GRID_SIZE = 10;
+    const CELL = 1.0;
+    const SHIP_SIZES = {
+      CARRIER: 5,
+      BATTLESHIP: 4,
+      CRUISER: 3,
+      SUBMARINE: 3,
+      DESTROYER: 2,
+    };
+    const SHIP_NAMES = {
+      CARRIER: 'Carrier',
+      BATTLESHIP: 'Battleship',
+      CRUISER: 'Cruiser',
+      SUBMARINE: 'Submarine',
+      DESTROYER: 'Destroyer',
+    };
+
+    const PLAYER_BOARD_X = -6.8;
+    const ENEMY_BOARD_X = 6.8;
+    const BOARD_Z = 0;
+
+    // Shared wave equation so CPU ship buoyancy matches GLSL ocean displacement!
+    function sampleWaveHeight(wx, wz, time) {
+      const w1 = Math.sin(wx * 0.65 + wz * 0.35 + time * 1.35) * 0.055;
+      const w2 = Math.sin(wx * -0.45 + wz * 0.85 + time * 1.05) * 0.04;
+      const w3 = Math.sin((wx + wz) * 1.15 - time * 1.65) * 0.022;
+      return w1 + w2 + w3;
+    }
+
+    // =========================================================================
+    // SCENE, RENDERER, CAMERA & LIGHTING
+    // =========================================================================
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x050e19);
+    scene.fog = new THREE.FogExp2(0x050e19, 0.017);
+
+    const renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      powerPreference: 'high-performance',
+      alpha: false,
+    });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.12;
+    container.appendChild(renderer.domElement);
+
+    const camera = new THREE.PerspectiveCamera(
+      42,
+      (container.clientWidth || window.innerWidth) / Math.max(container.clientHeight || window.innerHeight, 1),
+      0.1,
+      140
+    );
+    camera.position.set(PLAYER_BOARD_X, 14.5, 11.2);
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.075;
+    controls.minDistance = 7.5;
+    controls.maxDistance = 44;
+    controls.maxPolarAngle = Math.PI * 0.45;
+    controls.minPolarAngle = 0.22;
+    controls.target.set(PLAYER_BOARD_X, 0, 0);
+
+    // Lighting: warm directional sunlight with soft shadows + cool sky hemisphere + cyan rim light
+    const hemiLight = new THREE.HemisphereLight(0x8ec5ff, 0x07182b, 0.95);
+    scene.add(hemiLight);
+
+    const sunLight = new THREE.DirectionalLight(0xfff4e0, 2.25);
+    sunLight.position.set(14, 24, 15);
+    sunLight.castShadow = true;
+    sunLight.shadow.mapSize.set(2048, 2048);
+    sunLight.shadow.camera.near = 4;
+    sunLight.shadow.camera.far = 65;
+    sunLight.shadow.camera.left = -20;
+    sunLight.shadow.camera.right = 20;
+    sunLight.shadow.camera.top = 14;
+    sunLight.shadow.camera.bottom = -14;
+    sunLight.shadow.bias = -0.0005;
+    sunLight.shadow.normalBias = 0.02;
+    scene.add(sunLight);
+
+    const rimLight = new THREE.DirectionalLight(0x38bdf8, 1.05);
+    rimLight.position.set(-16, 10, -16);
+    scene.add(rimLight);
+
+    const enemyFillLight = new THREE.PointLight(0x22c55e, 0.65, 22, 1.4);
+    enemyFillLight.position.set(ENEMY_BOARD_X, 4.5, 0);
+    scene.add(enemyFillLight);
+
+    // Subtle dark tactical tabletop plane stretching beneath the two boards
+    const tableGeo = new THREE.PlaneGeometry(120, 120);
+    const tableMat = new THREE.MeshStandardMaterial({
+      color: 0x071321,
+      roughness: 0.82,
+      metalness: 0.22,
+    });
+    const tableMesh = new THREE.Mesh(tableGeo, tableMat);
+    tableMesh.rotation.x = -Math.PI / 2;
+    tableMesh.position.y = -0.58;
+    tableMesh.receiveShadow = true;
+    scene.add(tableMesh);
+
+    // Subtle tabletop radial command grid decoration
+    const tableGridTex = createTableGridTexture();
+    const tableDecal = new THREE.Mesh(
+      new THREE.PlaneGeometry(46, 30),
+      new THREE.MeshBasicMaterial({
+        map: tableGridTex,
+        transparent: true,
+        opacity: 0.26,
+        depthWrite: false,
+      })
+    );
+    tableDecal.rotation.x = -Math.PI / 2;
+    tableDecal.position.y = -0.56;
+    scene.add(tableDecal);
+
+    function createTableGridTexture() {
+      const c = document.createElement('canvas');
+      c.width = 512;
+      c.height = 512;
+      const ctx = c.getContext('2d');
+      ctx.strokeStyle = 'rgba(34, 211, 238, 0.25)';
+      ctx.lineWidth = 1;
+      for (let i = 0; i <= 512; i += 32) {
+        ctx.beginPath(); ctx.moveTo(i, 0); ctx.lineTo(i, 512); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(0, i); ctx.lineTo(512, i); ctx.stroke();
+      }
+      const grad = ctx.createRadialGradient(256, 256, 40, 256, 256, 256);
+      grad.addColorStop(0, 'rgba(0,0,0,0)');
+      grad.addColorStop(1, 'rgba(5,14,25,1)');
+      ctx.globalCompositeOperation = 'destination-out';
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, 512, 512);
+      return new THREE.CanvasTexture(c);
+    }
+
+    // =========================================================================
+    // CUSTOM ANIMATED OCEAN SHADER
+    // =========================================================================
+    const oceanUniformsList = [];
+
+    function createOceanMaterial(accentHex = 0x168cb8) {
+      const uniforms = {
+        uTime: { value: 0 },
+        uDeepColor: { value: new THREE.Color(0x041528) },
+        uMidColor: { value: new THREE.Color(0x0a395e) },
+        uCrestColor: { value: new THREE.Color(accentHex) },
+        uFoamColor: { value: new THREE.Color(0x88e7ff) },
+        uSunDir: { value: new THREE.Vector3(14, 24, 15).normalize() },
+        uGridColor: { value: new THREE.Color(0x22d3ee) },
+      };
+      oceanUniformsList.push(uniforms);
+
+      return new THREE.ShaderMaterial({
+        uniforms,
+        transparent: false,
+        vertexShader: `
+          uniform float uTime;
+          varying vec2 vUv;
+          varying vec3 vWorldPos;
+          varying float vHeight;
+          varying vec3 vNormalW;
+
+          float wave(vec2 p, float t) {
+            float w1 = sin(p.x * 0.65 + p.y * 0.35 + t * 1.35) * 0.055;
+            float w2 = sin(p.x * -0.45 + p.y * 0.85 + t * 1.05) * 0.04;
+            float w3 = sin((p.x + p.y) * 1.15 - t * 1.65) * 0.022;
+            return w1 + w2 + w3;
+          }
+
+          void main() {
+            vUv = uv;
+            vec4 worldPos = modelMatrix * vec4(position, 1.0);
+            float h = wave(worldPos.xz, uTime);
+            float eps = 0.08;
+            float hx = wave(worldPos.xz + vec2(eps, 0.0), uTime);
+            float hz = wave(worldPos.xz + vec2(0.0, eps), uTime);
+            vec3 n = normalize(vec3(h - hx, eps, h - hz));
+
+            worldPos.y += h;
+            vWorldPos = worldPos.xyz;
+            vHeight = h;
+            vNormalW = n;
+            gl_Position = projectionMatrix * viewMatrix * worldPos;
+          }
+        `,
+        fragmentShader: `
+          uniform vec3 uDeepColor;
+          uniform vec3 uMidColor;
+          uniform vec3 uCrestColor;
+          uniform vec3 uFoamColor;
+          uniform vec3 uSunDir;
+          uniform vec3 uGridColor;
+          varying vec2 vUv;
+          varying vec3 vWorldPos;
+          varying float vHeight;
+          varying vec3 vNormalW;
+
+          void main() {
+            vec3 N = normalize(vNormalW);
+            vec3 V = normalize(cameraPosition - vWorldPos);
+            vec3 L = normalize(uSunDir);
+            vec3 H = normalize(L + V);
+
+            // Height-based navy trough -> cyan crest gradient
+            float hNorm = clamp((vHeight + 0.11) / 0.22, 0.0, 1.0);
+            vec3 col = mix(uDeepColor, uMidColor, smoothstep(0.0, 0.55, hNorm));
+            col = mix(col, uCrestColor, smoothstep(0.45, 0.95, hNorm));
+            col = mix(col, uFoamColor, smoothstep(0.84, 1.0, hNorm) * 0.35);
+
+            // Diffuse & crisp water specular glint
+            float diff = max(dot(N, L), 0.0);
+            float spec = pow(max(dot(N, H), 0.0), 48.0);
+            float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.0);
+
+            col *= (0.78 + 0.38 * diff);
+            col += vec3(0.75, 0.92, 1.0) * spec * 0.55;
+            col += vec3(0.14, 0.58, 0.85) * fresnel * 0.28;
+
+            // Crisp tactical 10x10 cell grid lines draped seamlessly on the wave surface
+            vec2 g = vUv * 10.0;
+            vec2 gridDist = abs(fract(g - 0.5) - 0.5) / fwidth(g);
+            float line = 1.0 - min(min(gridDist.x, gridDist.y), 1.0);
+            float edgeBorder = step(vUv.x, 0.008) + step(0.992, vUv.x) + step(vUv.y, 0.008) + step(0.992, vUv.y);
+            col = mix(col, uGridColor, clamp(line * 0.28 + edgeBorder * 0.45, 0.0, 0.6));
+
+            // Soft vignette near board bezel
+            float edgeV = min(min(vUv.x, 1.0 - vUv.x), min(vUv.y, 1.0 - vUv.y));
+            col *= mix(0.65, 1.0, smoothstep(0.0, 0.09, edgeV));
+
+            gl_FragColor = vec4(col, 1.0);
+          }
+        `,
+      });
+    }
+
+    // =========================================================================
+    // BOARD FRAMES & ENGRAVED COORDINATE LABELS
+    // =========================================================================
+    function createLabelStripTexture(labels, horizontal) {
+      const len = 1024;
+      const thick = 112;
+      const canvas = document.createElement('canvas');
+      canvas.width = horizontal ? len : thick;
+      canvas.height = horizontal ? thick : len;
+      const ctx = canvas.getContext('2d');
+
+      ctx.fillStyle = '#142030';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      // Subtle brushed metallic horizontal lines
+      ctx.fillStyle = 'rgba(255,255,255,0.025)';
+      for (let i = 0; i < canvas.height; i += 4) {
+        ctx.fillRect(0, i, canvas.width, 1);
+      }
+
+      // Tick dividers between cells
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
+      ctx.lineWidth = 2;
+      for (let i = 1; i < 10; i++) {
+        const pos = (i / 10) * len;
+        ctx.beginPath();
+        if (horizontal) {
+          ctx.moveTo(pos, 18); ctx.lineTo(pos, thick - 18);
+        } else {
+          ctx.moveTo(18, pos); ctx.lineTo(thick - 18, pos);
+        }
+        ctx.stroke();
+      }
+
+      ctx.font = 'bold 48px ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+
+      for (let i = 0; i < 10; i++) {
+        const pos = ((i + 0.5) / 10) * len;
+        const x = horizontal ? pos : thick / 2;
+        const y = horizontal ? thick / 2 : pos;
+        // Engraved dark shadow then crisp metallic cyan-white fill
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.85)';
+        ctx.fillText(labels[i], x + 2, y + 3);
+        ctx.fillStyle = '#cbd5e1';
+        ctx.fillText(labels[i], x, y);
+      }
+
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.anisotropy = Math.min(renderer.capabilities.getMaxAnisotropy(), 8);
+      return tex;
+    }
+
+    function createTitlePlateTexture(text, accentColor) {
+      const c = document.createElement('canvas');
+      c.width = 512;
+      c.height = 64;
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#0e1926';
+      ctx.fillRect(0, 0, 512, 64);
+      ctx.strokeStyle = accentColor;
+      ctx.lineWidth = 3;
+      ctx.strokeRect(4, 4, 504, 56);
+      ctx.font = '700 28px ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = accentColor;
+      ctx.fillText(text, 256, 33);
+      const tex = new THREE.CanvasTexture(c);
+      tex.anisotropy = 4;
+      return tex;
+    }
+
+    const colLabels = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J'];
+    const rowLabels = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10'];
+    const colTex = createLabelStripTexture(colLabels, true);
+    const rowTex = createLabelStripTexture(rowLabels, false);
+
+    function createBoard(originX, originZ, titleText, accentHex, oceanAccentHex) {
+      const group = new THREE.Group();
+      group.position.set(originX, 0, originZ);
+      scene.add(group);
+
+      const accentColorStr = '#' + accentHex.toString(16).padStart(6, '0');
+
+      // Dark metallic base chassis beneath water
+      const chassisMat = new THREE.MeshStandardMaterial({
+        color: 0x162232,
+        metalness: 0.72,
+        roughness: 0.36,
+      });
+      const base = new THREE.Mesh(new THREE.BoxGeometry(12.2, 0.6, 12.2), chassisMat);
+      base.position.y = -0.36;
+      base.receiveShadow = true;
+      base.castShadow = true;
+      group.add(base);
+
+      // Raised bevel outer frame bars around the 10x10 ocean
+      const rimH = 0.56;
+      const rimY = -0.02;
+      const rimT = 0.92;
+      const frameBars = [
+        { w: 12.0, d: rimT, x: 0, z: -5.46 },
+        { w: 12.0, d: rimT, x: 0, z: 5.46 },
+        { w: rimT, d: 10.0, x: -5.46, z: 0 },
+        { w: rimT, d: 10.0, x: 5.46, z: 0 },
+      ];
+      for (const b of frameBars) {
+        const mesh = new THREE.Mesh(new THREE.BoxGeometry(b.w, rimH, b.d), chassisMat);
+        mesh.position.set(b.x, rimY, b.z);
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        group.add(mesh);
+      }
+
+      // Corner naval rivets/bolts + glow corner accents
+      const boltMat = new THREE.MeshStandardMaterial({ color: 0x64748b, metalness: 0.85, roughness: 0.25 });
+      const corners = [[-5.46, -5.46], [5.46, -5.46], [-5.46, 5.46], [5.46, 5.46]];
+      for (const [cx, cz] of corners) {
+        const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.2, 0.1, 8), boltMat);
+        cap.position.set(cx, 0.29, cz);
+        group.add(cap);
+      }
+
+      // Subtle glowing inner perimeter trim strip
+      const trimMat = new THREE.MeshBasicMaterial({ color: accentHex, transparent: true, opacity: 0.55 });
+      const trimBars = [
+        { w: 10.12, d: 0.06, x: 0, z: -5.03 },
+        { w: 10.12, d: 0.06, x: 0, z: 5.03 },
+        { w: 0.06, d: 10.12, x: -5.03, z: 0 },
+        { w: 0.06, d: 10.12, x: 5.03, z: 0 },
+      ];
+      const trimMeshes = [];
+      for (const t of trimBars) {
+        const tm = new THREE.Mesh(new THREE.BoxGeometry(t.w, 0.06, t.d), trimMat.clone());
+        tm.position.set(t.x, 0.25, t.z);
+        group.add(tm);
+        trimMeshes.push(tm);
+      }
+
+      // Coordinate label strips laid on top of the frame
+      const colLabelMat = new THREE.MeshStandardMaterial({ map: colTex, roughness: 0.45, metalness: 0.35 });
+      const rowLabelMat = new THREE.MeshStandardMaterial({ map: rowTex, roughness: 0.45, metalness: 0.35 });
+
+      const topStrip = new THREE.Mesh(new THREE.PlaneGeometry(10.0, 0.86), colLabelMat);
+      topStrip.rotation.x = -Math.PI / 2;
+      topStrip.position.set(0, 0.268, -5.46);
+      topStrip.receiveShadow = true;
+      group.add(topStrip);
+
+      const botStrip = new THREE.Mesh(new THREE.PlaneGeometry(10.0, 0.86), colLabelMat);
+      botStrip.rotation.x = -Math.PI / 2;
+      botStrip.position.set(0, 0.268, 5.46);
+      botStrip.receiveShadow = true;
+      group.add(botStrip);
+
+      const leftStrip = new THREE.Mesh(new THREE.PlaneGeometry(0.86, 10.0), rowLabelMat);
+      leftStrip.rotation.x = -Math.PI / 2;
+      leftStrip.position.set(-5.46, 0.268, 0);
+      leftStrip.receiveShadow = true;
+      group.add(leftStrip);
+
+      const rightStrip = new THREE.Mesh(new THREE.PlaneGeometry(0.86, 10.0), rowLabelMat);
+      rightStrip.rotation.x = -Math.PI / 2;
+      rightStrip.position.set(5.46, 0.268, 0);
+      rightStrip.receiveShadow = true;
+      group.add(rightStrip);
+
+      // Engraved nameplate plaque angled slightly on front bevel
+      const titleTex = createTitlePlateTexture(titleText, accentColorStr);
+      const plaque = new THREE.Mesh(
+        new THREE.PlaneGeometry(4.8, 0.62),
+        new THREE.MeshBasicMaterial({ map: titleTex })
+      );
+      plaque.rotation.x = -Math.PI * 0.18;
+      plaque.position.set(0, 0.04, 6.26);
+      group.add(plaque);
+
+      // Rippling animated GLSL ocean plane
+      const oceanGeo = new THREE.PlaneGeometry(10.0, 10.0, 44, 44);
+      oceanGeo.rotateX(-Math.PI / 2);
+      const oceanMat = createOceanMaterial(oceanAccentHex);
+      const oceanMesh = new THREE.Mesh(oceanGeo, oceanMat);
+      oceanMesh.position.y = 0.0;
+      oceanMesh.receiveShadow = true;
+      group.add(oceanMesh);
+
+      // Invisible flat horizontal plane for crisp raycasting
+      const rayPlane = new THREE.Mesh(
+        new THREE.PlaneGeometry(10.0, 10.0),
+        new THREE.MeshBasicMaterial({ visible: false })
+      );
+      rayPlane.rotation.x = -Math.PI / 2;
+      rayPlane.position.y = 0.02;
+      group.add(rayPlane);
+
+      const shipsLayer = new THREE.Group();
+      const pegsLayer = new THREE.Group();
+      group.add(shipsLayer);
+      group.add(pegsLayer);
+
+      return { group, rayPlane, shipsLayer, pegsLayer, oceanMat, trimMeshes };
+    }
+
+    const playerBoard = createBoard(PLAYER_BOARD_X, BOARD_Z, 'FRIENDLY FLEET', 0x22d3ee, 0x168cb8);
+    const enemyBoard = createBoard(ENEMY_BOARD_X, BOARD_Z, 'ENEMY WATERS', 0x22c55e, 0x0e7490);
+
+    // =========================================================================
+    // TACTICAL GLOWING GREEN RADAR OVERLAY (ABOVE ENEMY GRID)
+    // =========================================================================
+    const radarUniforms = {
+      uTime: { value: 0 },
+      uOpacity: { value: 0.72 },
+    };
+    const radarMat = new THREE.ShaderMaterial({
+      uniforms: radarUniforms,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+      vertexShader: `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform float uTime;
+        uniform float uOpacity;
+        varying vec2 vUv;
+
+        void main() {
+          vec2 p = (vUv - 0.5) * 2.0;
+          float r = length(p);
+          if (r > 1.0) discard;
+
+          float angle = atan(p.y, p.x); // -pi..pi
+          float sweepAngle = mod(-uTime * 1.15, 6.2831853) - 3.14159265;
+          float diff = mod(angle - sweepAngle + 6.2831853, 6.2831853);
+
+          // Phosphor sweep trail wedge (~65 deg arc)
+          float trail = smoothstep(1.25, 0.0, diff) * 0.42;
+          float leadLine = smoothstep(0.055, 0.0, diff) * 0.85;
+
+          // Concentric range rings
+          float ring1 = smoothstep(0.02, 0.0, abs(r - 0.33));
+          float ring2 = smoothstep(0.02, 0.0, abs(r - 0.66));
+          float ring3 = smoothstep(0.028, 0.0, abs(r - 0.96));
+
+          // Faint cardinal crosshairs + subtle ticks
+          float crossH = smoothstep(0.015, 0.0, abs(p.y)) * 0.28;
+          float crossV = smoothstep(0.015, 0.0, abs(p.x)) * 0.28;
+          float diag = (smoothstep(0.012, 0.0, abs(p.x - p.y)) + smoothstep(0.012, 0.0, abs(p.x + p.y))) * 0.10;
+
+          float tickAngle = mod(angle + 3.14159265, 0.261799); // every 15 deg
+          float ticks = smoothstep(0.015, 0.0, tickAngle) * smoothstep(0.89, 0.91, r) * smoothstep(0.98, 0.96, r) * 0.45;
+
+          float alpha = (trail + leadLine + ring1 * 0.35 + ring2 * 0.35 + ring3 * 0.55 + crossH + crossV + diag + ticks);
+          alpha *= uOpacity * smoothstep(1.0, 0.94, r);
+
+          vec3 col = mix(vec3(0.08, 0.78, 0.38), vec3(0.55, 1.0, 0.72), leadLine);
+          gl_FragColor = vec4(col * alpha, alpha);
+        }
+      `,
+    });
+
+    const radarOverlay = new THREE.Mesh(new THREE.PlaneGeometry(9.8, 9.8), radarMat);
+    radarOverlay.rotation.x = -Math.PI / 2;
+    radarOverlay.position.set(0, 0.24, 0);
+    radarOverlay.visible = false;
+    enemyBoard.group.add(radarOverlay);
+
+    // =========================================================================
+    // ENEMY HOVER TARGET RETICLE & PLACEMENT GHOST PREVIEW
+    // =========================================================================
+    const hoverReticle = new THREE.Group();
+    const reticleRing = new THREE.Mesh(
+      new THREE.RingGeometry(0.32, 0.44, 24),
+      new THREE.MeshBasicMaterial({ color: 0x4ade80, side: THREE.DoubleSide, transparent: true, opacity: 0.9, depthWrite: false })
+    );
+    reticleRing.rotation.x = -Math.PI / 2;
+    const reticleDot = new THREE.Mesh(
+      new THREE.CircleGeometry(0.09, 16),
+      new THREE.MeshBasicMaterial({ color: 0x86efac, side: THREE.DoubleSide, transparent: true, opacity: 0.95, depthWrite: false })
+    );
+    reticleDot.rotation.x = -Math.PI / 2;
+    hoverReticle.add(reticleRing, reticleDot);
+    hoverReticle.position.y = 0.26;
+    hoverReticle.visible = false;
+    enemyBoard.group.add(hoverReticle);
+
+    const ghostPreviewMat = new THREE.MeshBasicMaterial({
+      color: 0x10b981,
+      transparent: true,
+      opacity: 0.42,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const ghostBorderMat = new THREE.LineBasicMaterial({ color: 0x34d399 });
+    const ghostGroup = new THREE.Group();
+    const ghostPad = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), ghostPreviewMat);
+    ghostPad.rotation.x = -Math.PI / 2;
+    ghostPad.position.y = 0.14;
+    const ghostEdges = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(1, 0.08, 1)), ghostBorderMat);
+    ghostEdges.position.y = 0.16;
+    ghostGroup.add(ghostPad, ghostEdges);
+    ghostGroup.visible = false;
+    playerBoard.group.add(ghostGroup);
+
+    // =========================================================================
+    // DETAILED COMPOSITE LOW-POLY 3D SHIPS
+    // =========================================================================
+    function createCarrierDeckTexture() {
+      const c = document.createElement('canvas');
+      c.width = 512;
+      c.height = 128;
+      const ctx = c.getContext('2d');
+      // Non-skid dark slate asphalt deck
+      ctx.fillStyle = '#334155';
+      ctx.fillRect(0, 0, 512, 128);
+      // Outer deck perimeter white stripes
+      ctx.fillStyle = '#e2e8f0';
+      ctx.fillRect(10, 12, 492, 4);
+      ctx.fillRect(10, 112, 492, 4);
+      // Angled landing zone dashed centerline
+      ctx.strokeStyle = '#facc15';
+      ctx.lineWidth = 4;
+      ctx.setLineDash([22, 16]);
+      ctx.beginPath();
+      ctx.moveTo(28, 72);
+      ctx.lineTo(445, 52);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      // Threshold stripes on stern
+      ctx.fillStyle = '#f8fafc';
+      for (let y = 30; y <= 98; y += 16) {
+        ctx.fillRect(18, y, 22, 7);
+      }
+      // Subtle hull number '07'
+      ctx.fillStyle = 'rgba(248,250,252,0.8)';
+      ctx.font = 'bold 28px monospace';
+      ctx.fillText('07', 446, 74);
+      const tex = new THREE.CanvasTexture(c);
+      tex.anisotropy = 4;
+      return tex;
+    }
+
+    function createHelipadTexture() {
+      const c = document.createElement('canvas');
+      c.width = 128;
+      c.height = 128;
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#3c4a5e';
+      ctx.fillRect(0, 0, 128, 128);
+      ctx.strokeStyle = '#f8fafc';
+      ctx.lineWidth = 6;
+      ctx.beginPath(); ctx.arc(64, 64, 44, 0, Math.PI * 2); ctx.stroke();
+      ctx.fillStyle = '#facc15';
+      ctx.font = 'bold 52px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('H', 64, 67);
+      return new THREE.CanvasTexture(c);
+    }
+
+    const carrierDeckTex = createCarrierDeckTexture();
+    const helipadTex = createHelipadTexture();
+
+    function makeTaperedHullGeo(length, width, height, bowFactor = 0.55) {
+      const shape = new THREE.Shape();
+      const hw = width * 0.5;
+      const hl = length * 0.5;
+      const bowStart = hl - length * 0.24 * bowFactor;
+      const sternStart = -hl + length * 0.08;
+      // Built in XY (X = ship length, Y = beam) then extruded along Z -> rotated to lie on XZ
+      shape.moveTo(-hl, -hw * 0.72);
+      shape.lineTo(sternStart, -hw);
+      shape.lineTo(bowStart, -hw);
+      shape.lineTo(hl, 0);
+      shape.lineTo(bowStart, hw);
+      shape.lineTo(sternStart, hw);
+      shape.lineTo(-hl, hw * 0.72);
+      shape.closePath();
+
+      const geo = new THREE.ExtrudeGeometry(shape, {
+        depth: height,
+        bevelEnabled: true,
+        bevelThickness: 0.035,
+        bevelSize: 0.025,
+        bevelSegments: 2,
+      });
+      geo.rotateX(-Math.PI / 2);
+      geo.translate(0, 0.0, 0);
+      return geo;
+    }
+
+    function buildTurret(hullMat, barrelMat, scale = 1.0) {
+      const g = new THREE.Group();
+      const house = new THREE.Mesh(new THREE.BoxGeometry(0.28 * scale, 0.14 * scale, 0.26 * scale), hullMat);
+      house.position.y = 0.07 * scale;
+      house.castShadow = true;
+      g.add(house);
+      const b1 = new THREE.Mesh(new THREE.CylinderGeometry(0.024 * scale, 0.03 * scale, 0.36 * scale, 6), barrelMat);
+      b1.rotation.z = Math.PI / 2 - 0.12;
+      b1.position.set(0.22 * scale, 0.1 * scale, -0.055 * scale);
+      b1.castShadow = true;
+      const b2 = b1.clone();
+      b2.position.z = 0.055 * scale;
+      g.add(b1, b2);
+      return g;
+    }
+
+    function buildShipMesh(shipType) {
+      const root = new THREE.Group();
+      const model = new THREE.Group();
+      root.add(model);
+      const size = SHIP_SIZES[shipType];
+      const materials = [];
+      const turrets = [];
+
+      const reg = (m) => { materials.push(m); return m; };
+      const hullBaseColor = {
+        CARRIER: 0x4b5c70,
+        BATTLESHIP: 0x526071,
+        CRUISER: 0x59697d,
+        SUBMARINE: 0x334155,
+        DESTROYER: 0x64748b,
+      }[shipType] || 0x526071;
+
+      const hullMat = reg(new THREE.MeshStandardMaterial({
+        color: hullBaseColor,
+        metalness: 0.58,
+        roughness: 0.42,
+      }));
+      const darkSteelMat = reg(new THREE.MeshStandardMaterial({
+        color: 0x263241,
+        metalness: 0.7,
+        roughness: 0.38,
+      }));
+      const superMat = reg(new THREE.MeshStandardMaterial({
+        color: 0x8091a5,
+        metalness: 0.45,
+        roughness: 0.48,
+      }));
+      const accentMat = reg(new THREE.MeshStandardMaterial({
+        color: 0x38bdf8,
+        emissive: 0x0c4a6e,
+        emissiveIntensity: 0.35,
+        roughness: 0.3,
+      }));
+      const barrelMat = reg(new THREE.MeshStandardMaterial({
+        color: 0xcbd5e1,
+        metalness: 0.85,
+        roughness: 0.25,
+      }));
+
+      if (shipType === 'CARRIER') {
+        const hull = new THREE.Mesh(makeTaperedHullGeo(4.78, 0.72, 0.28, 0.9), hullMat);
+        hull.castShadow = true; hull.receiveShadow = true;
+        model.add(hull);
+
+        // Flared wide flight deck overhang with painted runway markings
+        const deckMat = reg(new THREE.MeshStandardMaterial({
+          map: carrierDeckTex,
+          roughness: 0.72,
+          metalness: 0.25,
+        }));
+        const deck = new THREE.Mesh(new THREE.BoxGeometry(4.82, 0.08, 0.94), deckMat);
+        deck.position.set(0, 0.32, 0);
+        deck.castShadow = true; deck.receiveShadow = true;
+        model.add(deck);
+
+        // Offset island superstructure
+        const island = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.42, 0.24), superMat);
+        island.position.set(0.35, 0.54, -0.32);
+        island.castShadow = true;
+        model.add(island);
+        const bridge = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.24, 0.28), superMat);
+        bridge.position.set(0.48, 0.74, -0.32);
+        bridge.castShadow = true;
+        model.add(bridge);
+        const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.04, 0.45, 6), darkSteelMat);
+        mast.position.set(0.38, 1.0, -0.32);
+        model.add(mast);
+        const radarBar = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.04, 0.26), accentMat);
+        radarBar.position.set(0.38, 1.18, -0.32);
+        model.add(radarBar);
+
+        // Tiny parked stealth jet accents on deck
+        const jetMat = reg(new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.4, metalness: 0.6 }));
+        [-1.35, -0.75].forEach((jx) => {
+          const jet = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.38, 3), jetMat);
+          jet.rotation.z = -Math.PI / 2;
+          jet.scale.set(0.65, 1, 1.2);
+          jet.position.set(jx, 0.4, 0.22);
+          jet.castShadow = true;
+          model.add(jet);
+        });
+      } else if (shipType === 'BATTLESHIP') {
+        const hull = new THREE.Mesh(makeTaperedHullGeo(3.84, 0.80, 0.28, 1.0), hullMat);
+        hull.castShadow = true; hull.receiveShadow = true;
+        model.add(hull);
+
+        const deck = new THREE.Mesh(makeTaperedHullGeo(3.55, 0.66, 0.08, 0.95), darkSteelMat);
+        deck.position.y = 0.28;
+        deck.receiveShadow = true;
+        model.add(deck);
+
+        // Multi-tiered armored citadel & bridge tower
+        const tier1 = new THREE.Mesh(new THREE.BoxGeometry(1.45, 0.22, 0.56), superMat);
+        tier1.position.set(-0.05, 0.43, 0); tier1.castShadow = true;
+        const tier2 = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.30, 0.42), superMat);
+        tier2.position.set(0.15, 0.64, 0); tier2.castShadow = true;
+        const tower = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.26, 0.32), hullMat);
+        tower.position.set(0.25, 0.86, 0); tower.castShadow = true;
+        const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.045, 0.35, 6), darkSteelMat);
+        mast.position.set(0.25, 1.12, 0);
+        model.add(tier1, tier2, tower, mast);
+
+        // Twin angled smokestacks
+        [-0.25, -0.58].forEach((fx) => {
+          const funnel = new THREE.Mesh(new THREE.CylinderGeometry(0.10, 0.12, 0.34, 8), darkSteelMat);
+          funnel.rotation.z = 0.16;
+          funnel.position.set(fx, 0.66, 0);
+          funnel.castShadow = true;
+          model.add(funnel);
+        });
+
+        // 3 dual-barrel turrets (2 tiered forward, 1 aft)
+        const t1 = buildTurret(superMat, barrelMat, 1.0); t1.position.set(1.22, 0.34, 0);
+        const t2 = buildTurret(superMat, barrelMat, 0.95); t2.position.set(0.84, 0.47, 0);
+        const t3 = buildTurret(superMat, barrelMat, 0.95); t3.position.set(-1.18, 0.34, 0); t3.rotation.y = Math.PI;
+        model.add(t1, t2, t3);
+        turrets.push(t1, t2, t3);
+      } else if (shipType === 'CRUISER') {
+        const hull = new THREE.Mesh(makeTaperedHullGeo(2.86, 0.66, 0.25, 1.1), hullMat);
+        hull.castShadow = true; hull.receiveShadow = true;
+        model.add(hull);
+
+        const super1 = new THREE.Mesh(new THREE.BoxGeometry(1.05, 0.24, 0.44), superMat);
+        super1.position.set(0.05, 0.37, 0); super1.castShadow = true;
+        const bridge = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.26, 0.34), superMat);
+        bridge.position.set(0.28, 0.57, 0); bridge.castShadow = true;
+        const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.035, 0.32, 6), darkSteelMat);
+        mast.position.set(0.26, 0.84, 0);
+        const dish = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.05, 0.22), accentMat);
+        dish.position.set(0.26, 0.98, 0);
+        model.add(super1, bridge, mast, dish);
+
+        // Helipad stern marking
+        const padMat = reg(new THREE.MeshStandardMaterial({ map: helipadTex, roughness: 0.7 }));
+        const pad = new THREE.Mesh(new THREE.PlaneGeometry(0.54, 0.48), padMat);
+        pad.rotation.x = -Math.PI / 2;
+        pad.position.set(-0.98, 0.295, 0);
+        model.add(pad);
+
+        const t1 = buildTurret(superMat, barrelMat, 0.85); t1.position.set(0.86, 0.28, 0);
+        model.add(t1);
+        turrets.push(t1);
+      } else if (shipType === 'SUBMARINE') {
+        // Streamlined rounded submarine hull sitting lower in the water
+        const body = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.24, 2.25, 14), hullMat);
+        body.rotation.z = Math.PI / 2;
+        body.scale.set(1.0, 1.0, 0.78);
+        body.position.set(0, 0.08, 0);
+        body.castShadow = true; body.receiveShadow = true;
+        model.add(body);
+
+        const bow = new THREE.Mesh(new THREE.SphereGeometry(0.26, 12, 10), hullMat);
+        bow.scale.set(1.4, 0.85, 0.78);
+        bow.position.set(1.08, 0.08, 0);
+        bow.castShadow = true;
+        const stern = new THREE.Mesh(new THREE.ConeGeometry(0.24, 0.65, 12), hullMat);
+        stern.rotation.z = Math.PI / 2;
+        stern.position.set(-1.32, 0.08, 0);
+        model.add(bow, stern);
+
+        // Dive planes & tail fin
+        const tailFin = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.36, 0.05), darkSteelMat);
+        tailFin.position.set(-1.12, 0.22, 0);
+        const sail = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.34, 0.22), darkSteelMat);
+        sail.position.set(0.22, 0.34, 0); sail.castShadow = true;
+        const planeL = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.03, 0.56), darkSteelMat);
+        planeL.position.set(0.28, 0.38, 0);
+        const periscope = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.30, 6), barrelMat);
+        periscope.position.set(0.32, 0.62, 0);
+        const snorkel = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.20, 6), accentMat);
+        snorkel.position.set(0.14, 0.58, 0);
+        model.add(tailFin, sail, planeL, periscope, snorkel);
+      } else {
+        // DESTROYER (2) - sleek angular stealth hull
+        const hull = new THREE.Mesh(makeTaperedHullGeo(1.88, 0.58, 0.24, 1.15), hullMat);
+        hull.castShadow = true; hull.receiveShadow = true;
+        model.add(hull);
+
+        const bridge = new THREE.Mesh(new THREE.BoxGeometry(0.66, 0.30, 0.36), superMat);
+        bridge.position.set(0.02, 0.38, 0); bridge.castShadow = true;
+        const stealthCap = new THREE.Mesh(new THREE.ConeGeometry(0.22, 0.34, 4), darkSteelMat);
+        stealthCap.rotation.y = Math.PI / 4;
+        stealthCap.position.set(0.08, 0.65, 0);
+        const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.03, 0.24, 6), accentMat);
+        mast.position.set(0.08, 0.88, 0);
+        model.add(bridge, stealthCap, mast);
+
+        const t1 = buildTurret(superMat, barrelMat, 0.72); t1.position.set(0.58, 0.27, 0);
+        model.add(t1);
+        turrets.push(t1);
+      }
+
+      root.userData = {
+        shipType,
+        size,
+        model,
+        materials,
+        originalColors: materials.map((m) => m.color.clone()),
+        turrets,
+        sunkProgress: 0,
+        isSunk: false,
+        targetRotY: 0,
+        currentRotY: 0,
+        bobPhase: Math.random() * Math.PI * 2,
+      };
+      return root;
+    }
+
+    // =========================================================================
+    // PERSISTENT HIT & MISS TACTICAL PEGS + VFX SYSTEM
+    // =========================================================================
+    function createPegMesh(outcome) {
+      const group = new THREE.Group();
+      if (outcome === 'miss') {
+        const collar = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.22, 0.26, 0.08, 16),
+          new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.4, metalness: 0.6 })
+        );
+        collar.position.y = 0.04;
+        const stem = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.11, 0.14, 0.38, 14),
+          new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.35, metalness: 0.05 })
+        );
+        stem.position.y = 0.24; stem.castShadow = true;
+        const cap = new THREE.Mesh(
+          new THREE.SphereGeometry(0.15, 16, 12),
+          new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.28, metalness: 0.05 })
+        );
+        cap.position.y = 0.44; cap.castShadow = true;
+        group.add(collar, stem, cap);
+        group.userData = { type: 'miss' };
+      } else {
+        const collar = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.24, 0.30, 0.09, 16),
+          new THREE.MeshStandardMaterial({ color: 0x450a0a, roughness: 0.4, metalness: 0.6 })
+        );
+        collar.position.y = 0.05;
+        const stem = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.12, 0.16, 0.44, 14),
+          new THREE.MeshStandardMaterial({
+            color: 0xef4444,
+            emissive: 0xdc2626,
+            emissiveIntensity: 0.85,
+            roughness: 0.25,
+          })
+        );
+        stem.position.y = 0.27; stem.castShadow = true;
+        const beacon = new THREE.Mesh(
+          new THREE.SphereGeometry(0.17, 16, 12),
+          new THREE.MeshStandardMaterial({
+            color: 0xff5a5f,
+            emissive: 0xff2222,
+            emissiveIntensity: 1.4,
+            roughness: 0.2,
+          })
+        );
+        beacon.position.y = 0.52;
+        const ring = new THREE.Mesh(
+          new THREE.RingGeometry(0.28, 0.42, 24),
+          new THREE.MeshBasicMaterial({
+            color: 0xf43f5e,
+            side: THREE.DoubleSide,
+            transparent: true,
+            opacity: 0.7,
+            depthWrite: false,
+          })
+        );
+        ring.rotation.x = -Math.PI / 2;
+        ring.position.y = 0.09;
+        group.add(collar, stem, beacon, ring);
+        group.userData = { type: 'hit', ring, smokeTimer: Math.random() * 0.8, phase: Math.random() * 6.28 };
+      }
+      return group;
+    }
+
+    const activeEffects = [];
+    let cameraShakeIntensity = 0;
+
+    function spawnHitExplosion(boardGroup, row, col, big = false) {
+      const lx = col - 4.5;
+      const lz = row - 4.5;
+      const wx = boardGroup.position.x + lx;
+      const wz = boardGroup.position.z + lz;
+
+      // Fiery core spheres
+      const fireCount = big ? 16 : 9;
+      for (let i = 0; i < fireCount; i++) {
+        const geo = new THREE.SphereGeometry(big ? 0.26 : 0.18, 10, 8);
+        const mat = new THREE.MeshBasicMaterial({
+          color: i % 2 === 0 ? 0xffa600 : 0xff4500,
+          transparent: true,
+          opacity: 1,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        });
+        const m = new THREE.Mesh(geo, mat);
+        m.position.set(wx + (Math.random() - 0.5) * 0.3, 0.25, wz + (Math.random() - 0.5) * 0.3);
+        scene.add(m);
+        const ang = Math.random() * Math.PI * 2;
+        const spd = (0.7 + Math.random() * 1.9) * (big ? 1.45 : 1);
+        activeEffects.push({
+          mesh: m,
+          vel: new THREE.Vector3(Math.cos(ang) * spd, 1.8 + Math.random() * (big ? 3.5 : 2.2), Math.sin(ang) * spd),
+          age: 0,
+          life: 0.42 + Math.random() * 0.28,
+          grow: big ? 2.4 : 1.7,
+          gravity: -2.2,
+          kind: 'fire',
+        });
+      }
+
+      // Rising dark smoke puffs
+      const smokeCount = big ? 14 : 7;
+      for (let i = 0; i < smokeCount; i++) {
+        const geo = new THREE.DodecahedronGeometry(big ? 0.24 : 0.17, 0);
+        const mat = new THREE.MeshStandardMaterial({
+          color: 0x1e242c,
+          roughness: 1,
+          transparent: true,
+          opacity: 0.78,
+          depthWrite: false,
+        });
+        const m = new THREE.Mesh(geo, mat);
+        m.position.set(wx + (Math.random() - 0.5) * 0.4, 0.3, wz + (Math.random() - 0.5) * 0.4);
+        scene.add(m);
+        activeEffects.push({
+          mesh: m,
+          vel: new THREE.Vector3((Math.random() - 0.5) * 0.8, 1.2 + Math.random() * 1.4, (Math.random() - 0.5) * 0.8),
+          age: 0,
+          life: 1.1 + Math.random() * 0.9,
+          grow: big ? 2.6 : 1.9,
+          gravity: 0.2,
+          kind: 'smoke',
+        });
+      }
+
+      // Brief warm flash point light
+      const flash = new THREE.PointLight(0xff8c1a, big ? 9 : 5, big ? 11 : 7);
+      flash.position.set(wx, 1.2, wz);
+      scene.add(flash);
+      activeEffects.push({ light: flash, age: 0, life: big ? 0.45 : 0.26, kind: 'flash', initIntensity: flash.intensity });
+
+      cameraShakeIntensity = Math.max(cameraShakeIntensity, big ? 0.36 : 0.18);
+    }
+
+    function spawnMissSplash(boardGroup, row, col) {
+      const wx = boardGroup.position.x + (col - 4.5);
+      const wz = boardGroup.position.z + (row - 4.5);
+
+      // Double expanding white splash rings
+      for (let r = 0; r < 2; r++) {
+        const ring = new THREE.Mesh(
+          new THREE.RingGeometry(0.14, 0.24, 24),
+          new THREE.MeshBasicMaterial({
+            color: 0xe0f2fe,
+            transparent: true,
+            opacity: 0.92,
+            side: THREE.DoubleSide,
+            depthWrite: false,
+          })
+        );
+        ring.rotation.x = -Math.PI / 2;
+        ring.position.set(wx, 0.09 + r * 0.02, wz);
+        scene.add(ring);
+        activeEffects.push({
+          mesh: ring,
+          age: -r * 0.14,
+          life: 0.65,
+          kind: 'ring',
+        });
+      }
+
+      // Upward fountain of blue-white water droplets arcing back into ocean
+      const dropGeo = new THREE.SphereGeometry(0.065, 6, 6);
+      for (let i = 0; i < 16; i++) {
+        const dropMat = new THREE.MeshBasicMaterial({
+          color: i % 2 === 0 ? 0xf0f9ff : 0x7dd3fc,
+          transparent: true,
+          opacity: 0.95,
+          depthWrite: false,
+        });
+        const d = new THREE.Mesh(dropGeo, dropMat);
+        d.position.set(wx, 0.1, wz);
+        scene.add(d);
+        const ang = (i / 16) * Math.PI * 2 + Math.random() * 0.3;
+        const radial = 0.6 + Math.random() * 0.85;
+        activeEffects.push({
+          mesh: d,
+          vel: new THREE.Vector3(Math.cos(ang) * radial, 2.4 + Math.random() * 1.4, Math.sin(ang) * radial),
+          age: 0,
+          life: 0.58 + Math.random() * 0.22,
+          grow: 0.2,
+          gravity: -9.8,
+          kind: 'drop',
+        });
+      }
+    }
+
+    function spawnLingeringSmokeWisp(wx, wz) {
+      const m = new THREE.Mesh(
+        new THREE.DodecahedronGeometry(0.11, 0),
+        new THREE.MeshBasicMaterial({
+          color: 0x334155,
+          transparent: true,
+          opacity: 0.42,
+          depthWrite: false,
+        })
+      );
+      m.position.set(wx + (Math.random() - 0.5) * 0.15, 0.55, wz + (Math.random() - 0.5) * 0.15);
+      scene.add(m);
+      activeEffects.push({
+        mesh: m,
+        vel: new THREE.Vector3((Math.random() - 0.5) * 0.22, 0.65 + Math.random() * 0.3, (Math.random() - 0.5) * 0.22),
+        age: 0,
+        life: 1.4 + Math.random() * 0.5,
+        grow: 1.8,
+        gravity: 0.08,
+        kind: 'wisp',
+      });
+    }
+
+    // =========================================================================
+    // STATE MANAGEMENT & OBJECT POOLS
+    // =========================================================================
+    let appState = {
+      isSetup: true,
+      isInteractiveEnemy: false,
+      phase: 'SETUP',
+      selectedShipType: 'CARRIER',
+      orientation: 'HORIZONTAL',
+      playerShips: [],
+      enemyShips: [], // revealed at game end
+      playerShots: [], // shots fired ON enemy board
+      enemyShots: [],  // shots fired ON player board
+      enemySunkShips: [],
+      playerSunkShips: [],
+      pendingShot: null,
+    };
+
+    const playerShipMeshes = new Map(); // shipType -> Object3D
+    const enemyShipMeshes = new Map();  // key -> Object3D
+    const playerPegMeshes = new Map();  // "r_c" -> Object3D
+    const enemyPegMeshes = new Map();   // "r_c" -> Object3D
+    const seenPlayerShots = new Set();
+    const seenEnemyShots = new Set();
+    const seenSunkEnemy = new Set();
+    const seenSunkPlayer = new Set();
+    let initialSyncDone = false;
+
+    function shipCells(ship) {
+      const size = SHIP_SIZES[ship.type] || 2;
+      const cells = [];
+      for (let i = 0; i < size; i++) {
+        cells.push({
+          row: ship.orientation === 'VERTICAL' ? ship.startRow + i : ship.startRow,
+          col: ship.orientation === 'HORIZONTAL' ? ship.startCol + i : ship.startCol,
+        });
+      }
+      return cells;
+    }
+
+    function canPlace(ships, candidate) {
+      const cells = shipCells(candidate);
+      for (const c of cells) {
+        if (c.row < 0 || c.row >= GRID_SIZE || c.col < 0 || c.col >= GRID_SIZE) return false;
+      }
+      const occupied = new Set();
+      for (const s of ships) {
+        if (s.type === candidate.type) continue;
+        for (const c of shipCells(s)) occupied.add(`${c.row}_${c.col}`);
+      }
+      return cells.every((c) => !occupied.has(`${c.row}_${c.col}`));
+    }
+
+    function shipLocalCenter(ship) {
+      const size = SHIP_SIZES[ship.type] || 2;
+      if (ship.orientation === 'HORIZONTAL') {
+        return { x: ship.startCol + (size - 1) * 0.5 - 4.5, z: ship.startRow - 4.5 };
+      }
+      return { x: ship.startCol - 4.5, z: ship.startRow + (size - 1) * 0.5 - 4.5 };
+    }
+
+    function syncBoardShips(board, meshMap, ships, sunkList, allowAnimateSink) {
+      const activeTypes = new Set(ships.map((s) => s.type));
+      const sunkTypes = new Set(sunkList.map((s) => s.type));
+
+      // Remove deleted ships
+      for (const [type, obj] of meshMap.entries()) {
+        if (!activeTypes.has(type)) {
+          board.shipsLayer.remove(obj);
+          meshMap.delete(type);
+        }
+      }
+
+      // Add/update present ships
+      for (const ship of ships) {
+        let obj = meshMap.get(ship.type);
+        if (!obj) {
+          obj = buildShipMesh(ship.type);
+          const center = shipLocalCenter(ship);
+          obj.position.set(center.x, 0.0, center.z);
+          const rot = ship.orientation === 'HORIZONTAL' ? 0 : -Math.PI / 2;
+          obj.rotation.y = rot;
+          obj.userData.targetRotY = rot;
+          obj.userData.currentRotY = rot;
+          board.shipsLayer.add(obj);
+          meshMap.set(ship.type, obj);
+        }
+        // Only snap if not currently dragged
+        if (!(dragState && dragState.shipType === ship.type && board === playerBoard)) {
+          const center = shipLocalCenter(ship);
+          obj.userData.anchorX = center.x;
+          obj.userData.anchorZ = center.z;
+          obj.userData.targetRotY = ship.orientation === 'HORIZONTAL' ? 0 : -Math.PI / 2;
+        }
+        obj.userData.isSunk = sunkTypes.has(ship.type);
+        if (obj.userData.isSunk && !allowAnimateSink) {
+          obj.userData.sunkProgress = 1;
+        }
+      }
+    }
+
+    function syncPegs(board, pegMap, seenSet, shots, playVfx) {
+      const currentKeys = new Set();
+      for (const shot of shots) {
+        const key = `${shot.row}_${shot.col}`;
+        currentKeys.add(key);
+        let peg = pegMap.get(key);
+        const wantType = shot.outcome === 'miss' ? 'miss' : 'hit';
+        if (!peg || peg.userData.type !== wantType) {
+          if (peg) board.pegsLayer.remove(peg);
+          peg = createPegMesh(wantType);
+          peg.position.set(shot.col - 4.5, 0, shot.row - 4.5);
+          board.pegsLayer.add(peg);
+          pegMap.set(key, peg);
+        }
+        if (playVfx && !seenSet.has(key)) {
+          if (shot.outcome === 'miss') {
+            spawnMissSplash(board, shot.row, shot.col);
+          } else {
+            spawnHitExplosion(board, shot.row, shot.col, shot.outcome === 'sunk');
+          }
+        }
+        seenSet.add(key);
+      }
+      for (const [key, peg] of pegMap.entries()) {
+        if (!currentKeys.has(key)) {
+          board.pegsLayer.remove(peg);
+          pegMap.delete(key);
+          seenSet.delete(key);
+        }
+      }
+    }
+
+    function triggerNewSunkBursts(board, sunkList, seenSet, playVfx) {
+      const current = new Set();
+      for (const s of sunkList) {
+        current.add(s.type);
+        if (playVfx && !seenSet.has(s.type)) {
+          const cells = shipCells(s);
+          cells.forEach((c, idx) => {
+            setTimeout(() => spawnHitExplosion(board, c.row, c.col, true), idx * 110);
+          });
+        }
+        seenSet.add(s.type);
+      }
+      for (const t of Array.from(seenSet)) {
+        if (!current.has(t)) seenSet.delete(t);
+      }
+    }
+
+    // =========================================================================
+    // SMOOTH CAMERA TRANSITIONS (LERP)
+    // =========================================================================
+    const cameraGoalPos = new THREE.Vector3();
+    const cameraGoalTarget = new THREE.Vector3();
+    let isCameraLerping = false;
+    let currentCamMode = 'setup';
+
+    function computeCameraPose(mode) {
+      const w = container.clientWidth || window.innerWidth;
+      const h = Math.max(container.clientHeight || window.innerHeight, 1);
+      const aspect = w / h;
+      const vFov = camera.fov * Math.PI / 180;
+      const hFov = 2 * Math.atan(Math.tan(vFov / 2) * aspect);
+
+      if (mode === 'setup' || mode === 'player') {
+        const span = 12.6;
+        const dH = (span / 2) / Math.tan(vFov / 2) * 1.24;
+        const dW = (span / 2) / Math.tan(hFov / 2) * 1.12;
+        const d = Math.max(dH, dW, 13.5);
+        return {
+          target: new THREE.Vector3(PLAYER_BOARD_X, 0, 0.25),
+          pos: new THREE.Vector3(PLAYER_BOARD_X, d * 0.78, d * 0.62),
+        };
+      }
+      if (mode === 'enemy') {
+        const span = 12.6;
+        const dH = (span / 2) / Math.tan(vFov / 2) * 1.24;
+        const dW = (span / 2) / Math.tan(hFov / 2) * 1.12;
+        const d = Math.max(dH, dW, 13.5);
+        return {
+          target: new THREE.Vector3(ENEMY_BOARD_X, 0, 0.25),
+          pos: new THREE.Vector3(ENEMY_BOARD_X, d * 0.78, d * 0.62),
+        };
+      }
+      // overview / aiTurn / victory / defeat (both boards visible)
+      const totalW = 26.2;
+      const totalD = 12.8;
+      const dW = (totalW / 2) / Math.tan(hFov / 2) * 1.12;
+      const dH = (totalD / 2) / Math.tan(vFov / 2) * 1.32;
+      const d = Math.max(dW, dH, 19.0);
+      return {
+        target: new THREE.Vector3(0, 0, 0.2),
+        pos: new THREE.Vector3(0, d * (aspect < 0.85 ? 0.92 : 0.70), d * (aspect < 0.85 ? 0.50 : 0.62)),
+      };
+    }
+
+    function setCameraMode(mode, instant = false) {
+      currentCamMode = mode;
+      const pose = computeCameraPose(mode);
+      cameraGoalPos.copy(pose.pos);
+      cameraGoalTarget.copy(pose.target);
+      if (instant) {
+        camera.position.copy(pose.pos);
+        controls.target.copy(pose.target);
+        controls.update();
+        isCameraLerping = false;
+      } else {
+        isCameraLerping = true;
+      }
+    }
+
+    // Cancel camera lerp if user starts orbiting manually
+    controls.addEventListener('start', () => {
+      if (!dragState) isCameraLerping = false;
+    });
+
+    // =========================================================================
+    // POINTER RAYCASTER DRAG-AND-DROP + TAP-TO-ROTATE + ENEMY FIRING
+    // =========================================================================
+    const raycaster = new THREE.Raycaster();
+    const pointerNdc = new THREE.Vector2();
+    let dragState = null;
+
+    function updatePointerNdc(e) {
+      const rect = renderer.domElement.getBoundingClientRect();
+      pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+    }
+
+    function hitBoardPoint(board) {
+      raycaster.setFromCamera(pointerNdc, camera);
+      const hits = raycaster.intersectObject(board.rayPlane, false);
+      if (hits.length === 0) return null;
+      const pt = hits[0].point;
+      return {
+        lx: pt.x - board.group.position.x,
+        lz: pt.z - board.group.position.z,
+      };
+    }
+
+    function findShipAtLocal(lx, lz) {
+      const col = Math.floor(lx + 5);
+      const row = Math.floor(lz + 5);
+      if (row < 0 || row >= GRID_SIZE || col < 0 || col >= GRID_SIZE) return null;
+      return appState.playerShips.find((s) =>
+        shipCells(s).some((c) => c.row === row && c.col === col)
+      ) || null;
+    }
+
+    function showGhost(ship, valid) {
+      const size = SHIP_SIZES[ship.type] || 2;
+      const center = shipLocalCenter(ship);
+      ghostGroup.position.set(center.x, 0, center.z);
+      if (ship.orientation === 'HORIZONTAL') {
+        ghostGroup.scale.set(size - 0.06, 1, 0.9);
+      } else {
+        ghostGroup.scale.set(0.9, 1, size - 0.06);
+      }
+      ghostPreviewMat.color.setHex(valid ? 0x10b981 : 0xf43f5e);
+      ghostBorderMat.color.setHex(valid ? 0x34d399 : 0xfb7185);
+      ghostGroup.visible = true;
+    }
+
+    function emitFleetChanged(ships) {
+      appState.playerShips = ships;
+      syncBoardShips(playerBoard, playerShipMeshes, appState.playerShips, appState.playerSunkShips, true);
+      if (window.AndroidBridge && window.AndroidBridge.onFleetChanged) {
+        window.AndroidBridge.onFleetChanged(JSON.stringify(ships));
+      }
+    }
+
+    function rotateShipSmart(shipType) {
+      if (!appState.isSetup) return;
+      const existing = appState.playerShips.find((s) => s.type === shipType);
+      if (!existing) {
+        // Toggle placement orientation if selected ship isn't placed yet
+        const nextOrient = appState.orientation === 'HORIZONTAL' ? 'VERTICAL' : 'HORIZONTAL';
+        appState.orientation = nextOrient;
+        if (window.AndroidBridge && window.AndroidBridge.onOrientationChanged) {
+          window.AndroidBridge.onOrientationChanged(nextOrient);
+        }
+        return;
+      }
+
+      const size = SHIP_SIZES[shipType];
+      const nextOrient = existing.orientation === 'HORIZONTAL' ? 'VERTICAL' : 'HORIZONTAL';
+      // Try exact anchor first, then smart-clamp back inside grid bounds
+      const maxR = nextOrient === 'VERTICAL' ? GRID_SIZE - size : GRID_SIZE - 1;
+      const maxC = nextOrient === 'HORIZONTAL' ? GRID_SIZE - size : GRID_SIZE - 1;
+      const clampedR = Math.max(0, Math.min(existing.startRow, maxR));
+      const clampedC = Math.max(0, Math.min(existing.startCol, maxC));
+
+      const candidates = [
+        { ...existing, orientation: nextOrient },
+        { ...existing, startRow: clampedR, startCol: clampedC, orientation: nextOrient },
+      ];
+      // Also try pivoting around ship center
+      const midR = existing.orientation === 'VERTICAL' ? existing.startRow + Math.floor(size / 2) : existing.startRow;
+      const midC = existing.orientation === 'HORIZONTAL' ? existing.startCol + Math.floor(size / 2) : existing.startCol;
+      const pivR = Math.max(0, Math.min(nextOrient === 'VERTICAL' ? midR - Math.floor(size / 2) : midR, maxR));
+      const pivC = Math.max(0, Math.min(nextOrient === 'HORIZONTAL' ? midC - Math.floor(size / 2) : midC, maxC));
+      candidates.push({ ...existing, startRow: pivR, startCol: pivC, orientation: nextOrient });
+
+      const validCand = candidates.find((c) => canPlace(appState.playerShips, c));
+      if (validCand) {
+        const updated = appState.playerShips.map((s) => (s.type === shipType ? validCand : s));
+        emitFleetChanged(updated);
+        if (window.AndroidBridge && window.AndroidBridge.onOrientationChanged) {
+          window.AndroidBridge.onOrientationChanged(nextOrient);
+        }
+        showGhost(validCand, true);
+        setTimeout(() => { if (!dragState) ghostGroup.visible = false; }, 220);
+      } else {
+        showGhost({ ...existing, startRow: clampedR, startCol: clampedC, orientation: nextOrient }, false);
+        setTimeout(() => { if (!dragState) ghostGroup.visible = false; }, 350);
+        if (window.AndroidBridge && window.AndroidBridge.onPlacementBlocked) {
+          window.AndroidBridge.onPlacementBlocked(`No room to rotate ${SHIP_NAMES[shipType]} here.`);
+        }
+      }
+    }
+
+    function onPointerDown(e) {
+      updatePointerNdc(e);
+
+      if (appState.isSetup) {
+        const pt = hitBoardPoint(playerBoard);
+        if (!pt) return;
+        const ship = findShipAtLocal(pt.lx, pt.lz);
+        if (ship) {
+          // Lock OrbitControls immediately while dragging a ship!
+          controls.enabled = false;
+          isCameraLerping = false;
+          renderer.domElement.setPointerCapture?.(e.pointerId);
+
+          const center = shipLocalCenter(ship);
+          appState.selectedShipType = ship.type;
+          appState.orientation = ship.orientation;
+          if (window.AndroidBridge && window.AndroidBridge.onShipSelected) {
+            window.AndroidBridge.onShipSelected(ship.type);
+          }
+
+          dragState = {
+            pointerId: e.pointerId,
+            shipType: ship.type,
+            originalShip: { ...ship },
+            candidate: { ...ship },
+            valid: true,
+            grabOffsetX: pt.lx - center.x,
+            grabOffsetZ: pt.lz - center.z,
+            downX: e.clientX,
+            downY: e.clientY,
+            downTime: performance.now(),
+            moved: false,
+          };
+          showGhost(ship, true);
+          return;
+        }
+
+        // Tapping an empty cell places the currently selected unplaced ship there
+        const col = Math.floor(pt.lx + 5);
+        const row = Math.floor(pt.lz + 5);
+        if (row >= 0 && row < GRID_SIZE && col >= 0 && col < GRID_SIZE) {
+          const alreadyPlaced = appState.playerShips.some((s) => s.type === appState.selectedShipType);
+          if (!alreadyPlaced) {
+            const candidate = {
+              type: appState.selectedShipType,
+              startRow: row,
+              startCol: col,
+              orientation: appState.orientation,
+            };
+            if (canPlace(appState.playerShips, candidate)) {
+              const nextShips = [...appState.playerShips, candidate];
+              emitFleetChanged(nextShips);
+              showGhost(candidate, true);
+              setTimeout(() => { if (!dragState) ghostGroup.visible = false; }, 220);
+            } else {
+              showGhost(candidate, false);
+              setTimeout(() => { if (!dragState) ghostGroup.visible = false; }, 350);
+              if (window.AndroidBridge && window.AndroidBridge.onPlacementBlocked) {
+                window.AndroidBridge.onPlacementBlocked(`${SHIP_NAMES[appState.selectedShipType]} doesn't fit there.`);
+              }
+            }
+          }
+        }
+      }
+    }
+
+    function onPointerMove(e) {
+      updatePointerNdc(e);
+
+      if (dragState && e.pointerId === dragState.pointerId) {
+        const dist = Math.hypot(e.clientX - dragState.downX, e.clientY - dragState.downY);
+        if (dist > 8) dragState.moved = true;
+
+        const pt = hitBoardPoint(playerBoard);
+        if (!pt) return;
+
+        const size = SHIP_SIZES[dragState.shipType];
+        const targetCenterX = pt.lx - dragState.grabOffsetX;
+        const targetCenterZ = pt.lz - dragState.grabOffsetZ;
+        const orient = dragState.originalShip.orientation;
+
+        const startCol = Math.round(
+          orient === 'HORIZONTAL' ? targetCenterX + 4.5 - (size - 1) * 0.5 : targetCenterX + 4.5
+        );
+        const startRow = Math.round(
+          orient === 'VERTICAL' ? targetCenterZ + 4.5 - (size - 1) * 0.5 : targetCenterZ + 4.5
+        );
+
+        const candidate = { type: dragState.shipType, startRow, startCol, orientation: orient };
+        const valid = canPlace(appState.playerShips, candidate);
+        dragState.candidate = candidate;
+        dragState.valid = valid;
+
+        const obj = playerShipMeshes.get(dragState.shipType);
+        if (obj) {
+          const snapped = shipLocalCenter(candidate);
+          obj.userData.anchorX = snapped.x;
+          obj.userData.anchorZ = snapped.z;
+          // Lifted slightly so user feels they're hovering the ship over the water
+          obj.position.y = THREE.MathUtils.lerp(obj.position.y, 0.38, 0.45);
+        }
+        showGhost(candidate, valid);
+        return;
+      }
+
+      // Hover reticle on enemy grid during firing turn
+      if (appState.isInteractiveEnemy && !dragState) {
+        const pt = hitBoardPoint(enemyBoard);
+        if (pt) {
+          const col = Math.floor(pt.lx + 5);
+          const row = Math.floor(pt.lz + 5);
+          if (row >= 0 && row < GRID_SIZE && col >= 0 && col < GRID_SIZE) {
+            const alreadyShot = appState.playerShots.some((s) => s.row === row && s.col === col);
+            if (!alreadyShot) {
+              hoverReticle.position.set(col - 4.5, 0.28, row - 4.5);
+              hoverReticle.visible = true;
+              hoverPill.textContent = `${String.fromCharCode(65 + col)}${row + 1}`;
+              hoverPill.classList.add('visible');
+              return;
+            }
+          }
+        }
+      }
+      hoverReticle.visible = false;
+      hoverPill.classList.remove('visible');
+    }
+
+    let enemyDownInfo = null;
+    renderer.domElement.addEventListener('pointerdown', (e) => {
+      enemyDownInfo = { x: e.clientX, y: e.clientY, time: performance.now() };
+      onPointerDown(e);
+    });
+    renderer.domElement.addEventListener('pointermove', onPointerMove);
+
+    function endDrag(e) {
+      if (dragState && (!e || e.pointerId === dragState.pointerId)) {
+        const d = dragState;
+        dragState = null;
+        controls.enabled = true;
+        ghostGroup.visible = false;
+
+        const dt = performance.now() - d.downTime;
+        if (!d.moved && dt < 320) {
+          // Quick tap on a ship -> rotate 90 degrees smoothly!
+          rotateShipSmart(d.shipType);
+        } else if (d.valid) {
+          const updated = appState.playerShips.map((s) => (s.type === d.shipType ? d.candidate : s));
+          emitFleetChanged(updated);
+        } else {
+          // Spring back to last valid slot
+          const obj = playerShipMeshes.get(d.shipType);
+          if (obj) {
+            const c = shipLocalCenter(d.originalShip);
+            obj.userData.anchorX = c.x;
+            obj.userData.anchorZ = c.z;
+          }
+          if (window.AndroidBridge && window.AndroidBridge.onPlacementBlocked) {
+            window.AndroidBridge.onPlacementBlocked('Invalid position — snapped back.');
+          }
+        }
+        return;
+      }
+
+      // Handle crisp click/tap on Enemy Waters to fire
+      if (e && appState.isInteractiveEnemy && enemyDownInfo) {
+        const dist = Math.hypot(e.clientX - enemyDownInfo.x, e.clientY - enemyDownInfo.y);
+        const dt = performance.now() - enemyDownInfo.time;
+        enemyDownInfo = null;
+        if (dist < 10 && dt < 450) {
+          updatePointerNdc(e);
+          const pt = hitBoardPoint(enemyBoard);
+          if (pt) {
+            const col = Math.floor(pt.lx + 5);
+            const row = Math.floor(pt.lz + 5);
+            if (row >= 0 && row < GRID_SIZE && col >= 0 && col < GRID_SIZE) {
+              const alreadyShot = appState.playerShots.some((s) => s.row === row && s.col === col);
+              if (!alreadyShot && window.AndroidBridge && window.AndroidBridge.onCellFired) {
+                hoverReticle.visible = false;
+                hoverPill.classList.remove('visible');
+                window.AndroidBridge.onCellFired(row, col);
+              }
+            }
+          }
+        }
+      }
+    }
+
+    renderer.domElement.addEventListener('pointerup', endDrag);
+    renderer.domElement.addEventListener('pointercancel', endDrag);
+
+    // Keyboard shortcut: press R to rotate selected ship
+    window.addEventListener('keydown', (e) => {
+      if ((e.key === 'r' || e.key === 'R') && appState.isSetup) {
+        rotateShipSmart(appState.selectedShipType);
+      }
+    });
+
+    window.addEventListener('resize', () => {
+      const w = container.clientWidth || window.innerWidth;
+      const h = Math.max(container.clientHeight || window.innerHeight, 1);
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+      renderer.setSize(w, h);
+    });
+
+    // =========================================================================
+    // EXTERNAL BRIDGE API CALLED BY ANDROID COMPOSE
+    // =========================================================================
+    window.Battleship3D = {
+      setState(jsonStr) {
+        const next = typeof jsonStr === 'string' ? JSON.parse(jsonStr) : jsonStr;
+        const prevPhase = appState.phase;
+        appState = { ...appState, ...next };
+
+        const playVfx = initialSyncDone;
+
+        // Player board ships & shots
+        syncBoardShips(playerBoard, playerShipMeshes, appState.playerShips || [], appState.playerSunkShips || [], playVfx);
+        syncPegs(playerBoard, playerPegMeshes, seenEnemyShots, appState.enemyShots || [], playVfx);
+        triggerNewSunkBursts(playerBoard, appState.playerSunkShips || [], seenSunkPlayer, playVfx);
+
+        // Enemy board: show sunk ships & full fleet once game ends
+        const enemyVisibleShips = [];
+        const visibleMap = new Map();
+        for (const s of (appState.enemySunkShips || [])) visibleMap.set(s.type, s);
+        for (const s of (appState.enemyShips || [])) visibleMap.set(s.type, s);
+        for (const s of visibleMap.values()) enemyVisibleShips.push(s);
+
+        syncBoardShips(enemyBoard, enemyShipMeshes, enemyVisibleShips, appState.enemySunkShips || [], playVfx);
+        syncPegs(enemyBoard, enemyPegMeshes, seenPlayerShots, appState.playerShots || [], playVfx);
+        triggerNewSunkBursts(enemyBoard, appState.enemySunkShips || [], seenSunkEnemy, playVfx);
+
+        // Radar overlay floats visibly above enemy grid during battle
+        const showRadar = !appState.isSetup;
+        radarOverlay.visible = showRadar;
+        radarUniforms.uOpacity.value = appState.isInteractiveEnemy ? 0.85 : 0.42;
+        if (!appState.isInteractiveEnemy) {
+          hoverReticle.visible = false;
+          hoverPill.classList.remove('visible');
+        }
+        if (!appState.isSetup && dragState) {
+          dragState = null;
+          controls.enabled = true;
+          ghostGroup.visible = false;
+        }
+
+        // Glow intensity on active board perimeter trim
+        playerBoard.trimMeshes.forEach((m) => {
+          m.material.opacity = appState.isSetup || appState.phase === 'BOT_THINKING' ? 0.92 : 0.32;
+        });
+        enemyBoard.trimMeshes.forEach((m) => {
+          m.material.opacity = appState.isInteractiveEnemy ? 0.92 : 0.30;
+        });
+
+        // Smooth camera flow on phase change
+        if (!initialSyncDone) {
+          if (appState.isSetup) setCameraMode('setup', true);
+          else if (appState.isInteractiveEnemy) setCameraMode('enemy', true);
+          else setCameraMode('overview', true);
+          initialSyncDone = true;
+        } else if (prevPhase !== appState.phase) {
+          if (appState.phase === 'SETUP') setCameraMode('setup');
+          else if (appState.phase === 'PLAYER_TURN') setCameraMode('enemy');
+          else if (appState.phase === 'BOT_THINKING') setCameraMode('overview');
+          else if (appState.phase === 'VICTORY' || appState.phase === 'DEFEAT') setCameraMode('overview');
+        }
+      },
+      setCameraMode(mode) {
+        setCameraMode(mode, false);
+      },
+      rotateSelected() {
+        rotateShipSmart(appState.selectedShipType);
+      },
+    };
+
+    // =========================================================================
+    // MAIN ANIMATION LOOP
+    // =========================================================================
+    const clock = new THREE.Clock();
+
+    function updateShipMotion(board, meshMap, time, dt) {
+      for (const obj of meshMap.values()) {
+        const ud = obj.userData;
+        const isDraggingThis = dragState && dragState.shipType === ud.shipType && board === playerBoard;
+
+        // Smooth XZ snap lerp
+        if (ud.anchorX !== undefined && ud.anchorZ !== undefined) {
+          obj.position.x = THREE.MathUtils.lerp(obj.position.x, ud.anchorX, isDraggingThis ? 0.36 : 0.22);
+          obj.position.z = THREE.MathUtils.lerp(obj.position.z, ud.anchorZ, isDraggingThis ? 0.36 : 0.22);
+        }
+
+        // Smooth 90° rotation lerp
+        ud.currentRotY = THREE.MathUtils.lerp(ud.currentRotY, ud.targetRotY, 0.22);
+        obj.rotation.y = ud.currentRotY;
+
+        if (ud.isSunk) {
+          ud.sunkProgress = Math.min(1, ud.sunkProgress + dt * 0.65);
+          const p = ud.sunkProgress;
+          const ease = 1 - Math.pow(1 - p, 3);
+          obj.position.y = THREE.MathUtils.lerp(0.0, -0.34, ease);
+          ud.model.rotation.z = THREE.MathUtils.lerp(0, 0.24, ease);
+          ud.model.rotation.x = THREE.MathUtils.lerp(0, 0.20, ease);
+          // Char / darken hull material when sunk
+          ud.materials.forEach((mat, idx) => {
+            mat.color.lerpColors(ud.originalColors[idx], new THREE.Color(0x1f191d), ease * 0.85);
+            if (mat.emissiveIntensity !== undefined) mat.emissiveIntensity *= (1 - ease * 0.6);
+          });
+        } else {
+          if (ud.sunkProgress > 0) {
+            ud.sunkProgress = 0;
+            ud.materials.forEach((mat, idx) => {
+              mat.color.copy(ud.originalColors[idx]);
+            });
+          }
+          if (!isDraggingThis) {
+          // Gentle buoyancy bobbing synchronized to the GLSL wave equation
+          const wx = board.group.position.x + obj.position.x;
+          const wz = board.group.position.z + obj.position.z;
+          const wh = sampleWaveHeight(wx, wz, time);
+          obj.position.y = THREE.MathUtils.lerp(obj.position.y, wh + 0.015, 0.25);
+          ud.model.rotation.x = Math.sin(time * 1.15 + ud.bobPhase) * 0.025;
+          ud.model.rotation.z = Math.cos(time * 0.92 + ud.bobPhase * 1.3) * 0.022;
+          // Subtle idling turret tracking
+          ud.turrets.forEach((t, idx) => {
+            const base = idx === 2 ? Math.PI : 0;
+            t.rotation.y = base + Math.sin(time * 0.45 + ud.bobPhase + idx) * 0.22;
+          });
+          }
+        }
+      }
+    }
+
+    function updatePegs(board, pegMap, time, dt) {
+      for (const peg of pegMap.values()) {
+        if (peg.userData.type === 'hit') {
+          const ring = peg.userData.ring;
+          if (ring) {
+            const s = 0.85 + 0.55 * (0.5 + 0.5 * Math.sin(time * 3.8 + peg.userData.phase));
+            ring.scale.set(s, s, 1);
+            ring.material.opacity = 0.72 * (1.2 - (s - 0.85) * 0.9);
+          }
+          peg.userData.smokeTimer -= dt;
+          if (peg.userData.smokeTimer <= 0) {
+            peg.userData.smokeTimer = 0.55 + Math.random() * 0.6;
+            spawnLingeringSmokeWisp(
+              board.group.position.x + peg.position.x,
+              board.group.position.z + peg.position.z
+            );
+          }
+        }
+      }
+    }
+
+    function updateEffects(dt) {
+      for (let i = activeEffects.length - 1; i >= 0; i--) {
+        const fx = activeEffects[i];
+        fx.age += dt;
+        if (fx.age < 0) continue;
+        const t = fx.age / fx.life;
+        if (t >= 1) {
+          if (fx.mesh) {
+            scene.remove(fx.mesh);
+            fx.mesh.geometry?.dispose();
+            fx.mesh.material?.dispose();
+          }
+          if (fx.light) scene.remove(fx.light);
+          activeEffects.splice(i, 1);
+          continue;
+        }
+        if (fx.kind === 'flash') {
+          fx.light.intensity = fx.initIntensity * (1 - t) * (1 - t);
+        } else if (fx.kind === 'ring') {
+          const scale = 1 + t * 3.2;
+          fx.mesh.scale.set(scale, scale, 1);
+          fx.mesh.material.opacity = (1 - t) * 0.9;
+        } else {
+          fx.vel.y += (fx.gravity || 0) * dt;
+          fx.mesh.position.addScaledVector(fx.vel, dt);
+          if (fx.kind === 'drop' && fx.mesh.position.y < 0.02) {
+            fx.mesh.position.y = 0.02;
+          }
+          const scale = fx.kind === 'drop' ? 1 - t * 0.6 : 1 + t * fx.grow;
+          fx.mesh.scale.setScalar(scale);
+          fx.mesh.material.opacity = (fx.kind === 'wisp' ? 0.42 : 0.9) * (1 - t);
+        }
+      }
+    }
+
+    function animate() {
+      requestAnimationFrame(animate);
+      const dt = Math.min(clock.getDelta(), 0.05);
+      const time = clock.elapsedTime;
+
+      // Update GLSL waves & radar sweep
+      for (const u of oceanUniformsList) u.uTime.value = time;
+      radarUniforms.uTime.value = time;
+
+      // Gentle reticle pulse
+      if (hoverReticle.visible) {
+        const ps = 0.92 + Math.sin(time * 6) * 0.1;
+        reticleRing.scale.set(ps, ps, 1);
+      }
+
+      updateShipMotion(playerBoard, playerShipMeshes, time, dt);
+      updateShipMotion(enemyBoard, enemyShipMeshes, time, dt);
+      updatePegs(playerBoard, playerPegMeshes, time, dt);
+      updatePegs(enemyBoard, enemyPegMeshes, time, dt);
+      updateEffects(dt);
+
+      // Smooth camera transition lerp
+      if (isCameraLerping && !dragState) {
+        camera.position.lerp(cameraGoalPos, 0.085);
+        controls.target.lerp(cameraGoalTarget, 0.095);
+        if (camera.position.distanceTo(cameraGoalPos) < 0.08 && controls.target.distanceTo(cameraGoalTarget) < 0.05) {
+          isCameraLerping = false;
+        }
+      }
+
+      controls.update();
+
+      // Apply subtle camera shake on explosions
+      if (cameraShakeIntensity > 0.004) {
+        const ox = (Math.random() - 0.5) * cameraShakeIntensity;
+        const oy = (Math.random() - 0.5) * cameraShakeIntensity;
+        camera.position.x += ox;
+        camera.position.y += oy;
+        renderer.render(scene, camera);
+        camera.position.x -= ox;
+        camera.position.y -= oy;
+        cameraShakeIntensity *= 0.86;
+      } else {
+        cameraShakeIntensity = 0;
+        renderer.render(scene, camera);
+      }
+    }
+
+    animate();
+    loadingEl.classList.add('hidden');
+
+    if (window.AndroidBridge && window.AndroidBridge.onReady) {
+      window.AndroidBridge.onReady();
+    }
+  </script>
+</body>
+</html>

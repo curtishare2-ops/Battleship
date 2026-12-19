@@ -68,6 +68,39 @@ class SinglePlayerViewModel : ViewModel() {
     }
   }
 
+  fun setOrientation(orientation: Orientation) {
+    _uiState.update { it.copy(orientation = orientation, placementError = null) }
+  }
+
+  fun setPlacementError(message: String?) {
+    _uiState.update { it.copy(placementError = message) }
+  }
+
+  fun replacePlacedShips(ships: List<PlacedShip>) {
+    _uiState.update { state ->
+      if (state.phase != SinglePlayerPhase.SETUP) return@update state
+      if (!isValidFleetSubset(ships)) return@update state
+      val nextUnplaced = ShipType.entries.firstOrNull { t -> ships.none { it.type == t } }
+        ?: state.selectedShipType
+      state.copy(
+        placedShips = ships,
+        selectedShipType = nextUnplaced,
+        placementError = null,
+      )
+    }
+  }
+
+  private fun isValidFleetSubset(ships: List<PlacedShip>): Boolean {
+    if (ships.size > ShipType.entries.size) return false
+    if (ships.map { it.type }.toSet().size != ships.size) return false
+    val checked = mutableListOf<PlacedShip>()
+    for (ship in ships) {
+      if (!FleetRules.canPlaceShip(checked, ship)) return false
+      checked.add(ship)
+    }
+    return true
+  }
+
   fun placeSelectedShipAt(coord: Coordinate) {
     _uiState.update { state ->
       if (state.phase != SinglePlayerPhase.SETUP) return@update state
