@@ -76,21 +76,21 @@ fun TacticalCameraStrip(
       verticalAlignment = Alignment.CenterVertically,
     ) {
       CameraChipButton(
-        label = if (showEnemyCamera) "Fleet" else "Setup",
+        label = if (showEnemyCamera) "Ocean" else "Setup",
         isActive = activeMode == "setup" || activeMode == "player",
         testTag = "cam_player_button",
         onClick = { onSelectMode(if (showEnemyCamera) "player" else "setup") },
       )
       if (showEnemyCamera) {
         CameraChipButton(
-          label = "Enemy",
+          label = "Radar",
           isActive = activeMode == "enemy",
           testTag = "cam_enemy_button",
           onClick = { onSelectMode("enemy") },
         )
       }
       CameraChipButton(
-        label = "Overview",
+        label = "Console",
         isActive = activeMode == "overview",
         testTag = "cam_overview_button",
         onClick = { onSelectMode("overview") },
@@ -122,8 +122,8 @@ private fun CameraChipButton(
     ) {
       Icon(
         imageVector = when (label) {
-          "Enemy" -> Icons.Filled.GpsFixed
-          "Overview" -> Icons.Filled.Visibility
+          "Radar" -> Icons.Filled.GpsFixed
+          "Console" -> Icons.Filled.Visibility
           else -> Icons.Filled.Shield
         },
         contentDescription = null,

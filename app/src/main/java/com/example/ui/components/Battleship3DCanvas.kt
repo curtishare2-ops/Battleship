@@ -383,7 +383,7 @@ fun Battleship3DCanvas(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT,
           )
-          setBackgroundColor(Color.parseColor("#1E293B"))
+          setBackgroundColor(Color.parseColor("#27384D"))
           setLayerType(View.LAYER_TYPE_HARDWARE, null)
           isVerticalScrollBarEnabled = false
           isHorizontalScrollBarEnabled = false
