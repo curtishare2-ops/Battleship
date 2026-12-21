@@ -73,11 +73,57 @@
       z-index: 5;
     }
     #hover-pill.visible { opacity: 1; }
+    #sound-toggle {
+      position: absolute;
+      top: 12px;
+      right: 12px;
+      width: 44px;
+      height: 44px;
+      border-radius: 999px;
+      background: rgba(15, 23, 42, 0.78);
+      border: 1px solid rgba(148, 163, 184, 0.42);
+      color: #e2e8f0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      z-index: 8;
+      padding: 0;
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+    }
+    #sound-toggle:hover {
+      background: rgba(30, 41, 59, 0.92);
+      border-color: rgba(56, 189, 248, 0.75);
+      color: #38bdf8;
+    }
+    #sound-toggle.muted {
+      color: #94a3b8;
+      border-color: rgba(148, 163, 184, 0.25);
+    }
+    #sound-toggle svg {
+      width: 21px;
+      height: 21px;
+      display: block;
+    }
   </style>
 </head>
 <body>
   <div id="canvas-container">
     <div id="hover-pill">A1</div>
+    <button id="sound-toggle" type="button" aria-label="Mute or unmute sound" title="Toggle Sound">
+      <svg id="icon-sound-on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+        <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+        <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
+      </svg>
+      <svg id="icon-sound-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:none;">
+        <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+        <line x1="23" y1="9" x2="17" y2="15"></line>
+        <line x1="17" y1="9" x2="23" y2="15"></line>
+      </svg>
+    </button>
     <div id="loading-overlay">
       <div class="spinner"></div>
       <div>Initializing Command Console…</div>
@@ -133,11 +179,448 @@
     const ROW_LABELS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10'];
 
     function sampleWaveHeight(wx, wz, time) {
-      const w1 = Math.sin(wx * 0.65 + wz * 0.35 + time * 1.35) * 0.024;
-      const w2 = Math.sin(wx * -0.45 + wz * 0.85 + time * 1.05) * 0.018;
-      const w3 = Math.sin((wx + wz) * 1.15 - time * 1.65) * 0.010;
+      const w1 = Math.sin(wx * 0.72 + wz * 0.38 + time * 1.45) * 0.018;
+      const w2 = Math.sin(wx * -0.48 + wz * 0.92 + time * 1.12) * 0.013;
+      const w3 = Math.sin((wx + wz) * 1.25 - time * 1.75) * 0.008;
       return w1 + w2 + w3;
     }
+
+    // =========================================================================
+    // PROCEDURAL WEB AUDIO API NAVAL SOUNDTRACK & SFX (ZERO EXTERNAL FILES)
+    // =========================================================================
+    const soundBtn = document.getElementById('sound-toggle');
+    const iconSoundOn = document.getElementById('icon-sound-on');
+    const iconSoundOff = document.getElementById('icon-sound-off');
+
+    // Hide standalone HTML button inside Android WebView (TopAppBar shows crisp M3 button instead)
+    if (window.AndroidBridge && soundBtn) {
+      soundBtn.style.display = 'none';
+    }
+
+    function updateSoundButtonUI(muted) {
+      if (!soundBtn) return;
+      soundBtn.classList.toggle('muted', muted);
+      if (iconSoundOn) iconSoundOn.style.display = muted ? 'none' : 'block';
+      if (iconSoundOff) iconSoundOff.style.display = muted ? 'block' : 'none';
+      soundBtn.setAttribute('aria-label', muted ? 'Unmute sound' : 'Mute sound');
+    }
+
+    const NavalAudio = (() => {
+      let ctx = null;
+      let masterGain = null;
+      let musicBus = null;
+      let sfxBus = null;
+      let noiseBuffer = null;
+      let muted = false;
+      let unlocked = false;
+      let droneTimer = null;
+      let sonarTimer = null;
+      let chordIndex = 0;
+
+      // Heroic naval minor progression: Dm -> Bb -> Gm -> A
+      const CHORDS = [
+        [73.42, 110.00, 174.61], // D2, A2, F3 (Dm)
+        [58.27, 87.31, 146.83],  // Bb1, F2, D3 (Bb)
+        [49.00, 73.42, 116.54],  // G1, D2, Bb2 (Gm)
+        [55.00, 82.41, 138.59],  // A1, E2, C#3 (A)
+      ];
+
+      function createBrownPinkNoiseBuffer(audioCtx, durationSec = 4.0) {
+        const sr = audioCtx.sampleRate;
+        const len = Math.floor(sr * durationSec);
+        const buf = audioCtx.createBuffer(1, len, sr);
+        const data = buf.getChannelData(0);
+        let lastOut = 0;
+        let b0 = 0, b1 = 0, b2 = 0;
+        for (let i = 0; i < len; i++) {
+          const white = Math.random() * 2 - 1;
+          // Blend brown + pink noise for soft ocean wash
+          lastOut = (lastOut + 0.022 * white) / 1.022;
+          b0 = 0.997 * b0 + white * 0.029;
+          b1 = 0.985 * b1 + white * 0.032;
+          b2 = 0.950 * b2 + white * 0.048;
+          data[i] = Math.max(-1, Math.min(1, (lastOut * 2.8 + (b0 + b1 + b2) * 1.35)));
+        }
+        // Soft cosine crossfade at edges for seamless loop
+        const fade = Math.floor(sr * 0.25);
+        for (let i = 0; i < fade; i++) {
+          const g = i / fade;
+          data[i] *= g;
+          data[len - 1 - i] *= g;
+        }
+        return buf;
+      }
+
+      function startOceanAmbience() {
+        if (!ctx || !noiseBuffer || !musicBus) return;
+        const src = ctx.createBufferSource();
+        src.buffer = noiseBuffer;
+        src.loop = true;
+
+        const lp = ctx.createBiquadFilter();
+        lp.type = 'lowpass';
+        lp.frequency.value = 260;
+        lp.Q.value = 0.7;
+
+        // Slow rolling LFO modulating filter cutoff & ocean swell amplitude
+        const lfo = ctx.createOscillator();
+        lfo.type = 'sine';
+        lfo.frequency.value = 0.11;
+
+        const lfoFilterGain = ctx.createGain();
+        lfoFilterGain.gain.value = 140;
+        lfo.connect(lfoFilterGain);
+        lfoFilterGain.connect(lp.frequency);
+
+        const waveGain = ctx.createGain();
+        waveGain.gain.value = 0.22;
+        const lfoVolGain = ctx.createGain();
+        lfoVolGain.gain.value = 0.11;
+        lfo.connect(lfoVolGain);
+        lfoVolGain.connect(waveGain.gain);
+
+        src.connect(lp);
+        lp.connect(waveGain);
+        waveGain.connect(musicBus);
+
+        src.start();
+        lfo.start();
+      }
+
+      function playNextChord() {
+        if (!ctx || !musicBus || ctx.state !== 'running') return;
+        const now = ctx.currentTime;
+        const chord = CHORDS[chordIndex % CHORDS.length];
+        chordIndex++;
+        const dur = 7.2;
+
+        const chordFilter = ctx.createBiquadFilter();
+        chordFilter.type = 'lowpass';
+        chordFilter.frequency.setValueAtTime(210, now);
+        chordFilter.frequency.linearRampToValueAtTime(380, now + dur * 0.45);
+        chordFilter.frequency.linearRampToValueAtTime(220, now + dur);
+        chordFilter.Q.value = 1.1;
+
+        const chordEnv = ctx.createGain();
+        chordEnv.gain.setValueAtTime(0.0001, now);
+        chordEnv.gain.linearRampToValueAtTime(0.11, now + 1.8);
+        chordEnv.gain.setValueAtTime(0.095, now + dur - 2.0);
+        chordEnv.gain.exponentialRampToValueAtTime(0.0001, now + dur + 0.6);
+
+        chordFilter.connect(chordEnv);
+        chordEnv.connect(musicBus);
+
+        chord.forEach((freq, idx) => {
+          const oscA = ctx.createOscillator();
+          oscA.type = idx === 0 ? 'sawtooth' : 'triangle';
+          oscA.frequency.setValueAtTime(freq, now);
+          oscA.detune.value = (idx - 1) * 4.5;
+
+          const voiceGain = ctx.createGain();
+          voiceGain.gain.value = idx === 0 ? 0.55 : 0.34;
+          oscA.connect(voiceGain);
+          voiceGain.connect(chordFilter);
+
+          oscA.start(now);
+          oscA.stop(now + dur + 0.8);
+
+          if (idx === 0) {
+            const sub = ctx.createOscillator();
+            sub.type = 'sine';
+            sub.frequency.setValueAtTime(freq * 0.5, now);
+            const subG = ctx.createGain();
+            subG.gain.value = 0.28;
+            sub.connect(subG);
+            subG.connect(chordFilter);
+            sub.start(now);
+            sub.stop(now + dur + 0.8);
+          }
+        });
+      }
+
+      function playDistantSonarPing() {
+        if (!ctx || !musicBus || muted || ctx.state !== 'running') return;
+        const now = ctx.currentTime;
+        const panVal = (Math.random() - 0.5) * 0.7;
+        const panner = ctx.createStereoPanner ? ctx.createStereoPanner() : null;
+        if (panner) {
+          panner.pan.value = panVal;
+          panner.connect(musicBus);
+        }
+        const dest = panner || musicBus;
+
+        const echoes = [
+          { delay: 0.0, vol: 0.085, freq: 1318 },
+          { delay: 0.55, vol: 0.036, freq: 1315 },
+          { delay: 1.12, vol: 0.016, freq: 1310 },
+        ];
+        echoes.forEach((e) => {
+          const osc = ctx.createOscillator();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(e.freq, now + e.delay);
+          const g = ctx.createGain();
+          g.gain.setValueAtTime(0.0001, now + e.delay);
+          g.gain.linearRampToValueAtTime(e.vol, now + e.delay + 0.018);
+          g.gain.exponentialRampToValueAtTime(0.0001, now + e.delay + 0.95);
+          osc.connect(g);
+          g.connect(dest);
+          osc.start(now + e.delay);
+          osc.stop(now + e.delay + 1.0);
+        });
+      }
+
+      function scheduleNextSonar() {
+        if (sonarTimer) clearTimeout(sonarTimer);
+        const delayMs = 5600 + Math.random() * 3400;
+        sonarTimer = setTimeout(() => {
+          playDistantSonarPing();
+          scheduleNextSonar();
+        }, delayMs);
+      }
+
+      function ensureContext() {
+        if (ctx) {
+          if (ctx.state === 'suspended') {
+            ctx.resume().catch(() => {});
+          }
+          return ctx;
+        }
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) return null;
+
+        ctx = new AudioCtx();
+        const compressor = ctx.createDynamicsCompressor();
+        compressor.threshold.value = -14;
+        compressor.knee.value = 18;
+        compressor.ratio.value = 4;
+        compressor.attack.value = 0.005;
+        compressor.release.value = 0.18;
+
+        masterGain = ctx.createGain();
+        masterGain.gain.value = muted ? 0.0001 : 0.72;
+
+        musicBus = ctx.createGain();
+        musicBus.gain.value = 0.34;
+
+        sfxBus = ctx.createGain();
+        sfxBus.gain.value = 0.68;
+
+        musicBus.connect(masterGain);
+        sfxBus.connect(masterGain);
+        masterGain.connect(compressor);
+        compressor.connect(ctx.destination);
+
+        noiseBuffer = createBrownPinkNoiseBuffer(ctx, 4.0);
+        startOceanAmbience();
+        playNextChord();
+        droneTimer = setInterval(playNextChord, 6200);
+        scheduleNextSonar();
+        unlocked = true;
+        return ctx;
+      }
+
+      function unlock() {
+        const audio = ensureContext();
+        if (audio && audio.state === 'suspended') {
+          audio.resume().then(() => {
+            if (!droneTimer) {
+              playNextChord();
+              droneTimer = setInterval(playNextChord, 6200);
+            }
+          }).catch(() => {});
+        }
+      }
+
+      function setMuted(nextMuted) {
+        muted = !!nextMuted;
+        updateSoundButtonUI(muted);
+        if (!muted) unlock();
+        if (ctx && masterGain) {
+          const now = ctx.currentTime;
+          masterGain.gain.cancelScheduledValues(now);
+          masterGain.gain.setTargetAtTime(muted ? 0.0001 : 0.72, now, 0.05);
+        }
+        if (window.AndroidBridge && window.AndroidBridge.onMuteChanged) {
+          window.AndroidBridge.onMuteChanged(muted);
+        }
+      }
+
+      function toggleMute() {
+        setMuted(!muted);
+        return muted;
+      }
+
+      function playRadarClick(kind = 'fire') {
+        if (muted) return;
+        const c = ensureContext();
+        if (!c || c.state !== 'running') return;
+        const now = c.currentTime;
+
+        if (kind === 'fire') {
+          // Crisp radar target lock double-chirp
+          [880, 1240].forEach((f, idx) => {
+            const osc = c.createOscillator();
+            osc.type = 'sine';
+            const t = now + idx * 0.055;
+            osc.frequency.setValueAtTime(f, t);
+            const g = c.createGain();
+            g.gain.setValueAtTime(0.0001, t);
+            g.gain.linearRampToValueAtTime(0.16, t + 0.008);
+            g.gain.exponentialRampToValueAtTime(0.0001, t + 0.11);
+            osc.connect(g);
+            g.connect(sfxBus);
+            osc.start(t);
+            osc.stop(t + 0.12);
+          });
+        } else {
+          // Subtle tactile mechanical console click (rotate/camera/snap)
+          const osc = c.createOscillator();
+          osc.type = 'triangle';
+          osc.frequency.setValueAtTime(520, now);
+          osc.frequency.exponentialRampToValueAtTime(280, now + 0.055);
+          const g = c.createGain();
+          g.gain.setValueAtTime(0.0001, now);
+          g.gain.linearRampToValueAtTime(0.11, now + 0.006);
+          g.gain.exponentialRampToValueAtTime(0.0001, now + 0.07);
+          osc.connect(g);
+          g.connect(sfxBus);
+          osc.start(now);
+          osc.stop(now + 0.08);
+        }
+      }
+
+      function playSplash() {
+        if (muted) return;
+        const c = ensureContext();
+        if (!c || c.state !== 'running' || !noiseBuffer) return;
+        const now = c.currentTime;
+
+        // Filtered water splash burst
+        const src = c.createBufferSource();
+        src.buffer = noiseBuffer;
+        const bp = c.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.setValueAtTime(1100, now);
+        bp.frequency.exponentialRampToValueAtTime(340, now + 0.42);
+        bp.Q.value = 1.2;
+        const g = c.createGain();
+        g.gain.setValueAtTime(0.0001, now);
+        g.gain.linearRampToValueAtTime(0.42, now + 0.02);
+        g.gain.exponentialRampToValueAtTime(0.0001, now + 0.48);
+        src.connect(bp);
+        bp.connect(g);
+        g.connect(sfxBus);
+        src.start(now, Math.random() * 1.5, 0.55);
+
+        // Soft plunk drop
+        const plunk = c.createOscillator();
+        plunk.type = 'sine';
+        plunk.frequency.setValueAtTime(360, now);
+        plunk.frequency.exponentialRampToValueAtTime(105, now + 0.22);
+        const pg = c.createGain();
+        pg.gain.setValueAtTime(0.0001, now);
+        pg.gain.linearRampToValueAtTime(0.20, now + 0.01);
+        pg.gain.exponentialRampToValueAtTime(0.0001, now + 0.24);
+        plunk.connect(pg);
+        pg.connect(sfxBus);
+        plunk.start(now);
+        plunk.stop(now + 0.26);
+      }
+
+      function playExplosion(big = false) {
+        if (muted) return;
+        const c = ensureContext();
+        if (!c || c.state !== 'running' || !noiseBuffer) return;
+        const now = c.currentTime;
+        const scale = big ? 1.35 : 1.0;
+
+        // Low punchy sub-bass boom
+        const boom = c.createOscillator();
+        boom.type = 'sine';
+        boom.frequency.setValueAtTime(big ? 105 : 128, now);
+        boom.frequency.exponentialRampToValueAtTime(28, now + 0.48 * scale);
+        const bg = c.createGain();
+        bg.gain.setValueAtTime(0.0001, now);
+        bg.gain.linearRampToValueAtTime(0.55 * (big ? 1.15 : 1.0), now + 0.012);
+        bg.gain.exponentialRampToValueAtTime(0.0001, now + 0.58 * scale);
+        boom.connect(bg);
+        bg.connect(sfxBus);
+        boom.start(now);
+        boom.stop(now + 0.62 * scale);
+
+        // Filtered explosive blast noise
+        const src = c.createBufferSource();
+        src.buffer = noiseBuffer;
+        const lp = c.createBiquadFilter();
+        lp.type = 'lowpass';
+        lp.frequency.setValueAtTime(big ? 1850 : 1450, now);
+        lp.frequency.exponentialRampToValueAtTime(160, now + 0.65 * scale);
+        const ng = c.createGain();
+        ng.gain.setValueAtTime(0.0001, now);
+        ng.gain.linearRampToValueAtTime(0.58, now + 0.015);
+        ng.gain.exponentialRampToValueAtTime(0.0001, now + 0.72 * scale);
+        src.connect(lp);
+        lp.connect(ng);
+        ng.connect(sfxBus);
+        src.start(now, Math.random() * 1.2, 0.8 * scale);
+      }
+
+      function playShipSunkHorn() {
+        if (muted) return;
+        const c = ensureContext();
+        if (!c || c.state !== 'running') return;
+        const now = c.currentTime;
+
+        // Deep dramatic naval foghorn / brass blast (D2 + A2 + D3)
+        const hornFilter = c.createBiquadFilter();
+        hornFilter.type = 'lowpass';
+        hornFilter.frequency.setValueAtTime(280, now);
+        hornFilter.frequency.linearRampToValueAtTime(620, now + 0.25);
+        hornFilter.frequency.exponentialRampToValueAtTime(180, now + 2.2);
+
+        const hornGain = c.createGain();
+        hornGain.gain.setValueAtTime(0.0001, now);
+        hornGain.gain.linearRampToValueAtTime(0.32, now + 0.16);
+        hornGain.gain.setValueAtTime(0.28, now + 1.15);
+        hornGain.gain.exponentialRampToValueAtTime(0.0001, now + 2.35);
+
+        hornFilter.connect(hornGain);
+        hornGain.connect(sfxBus);
+
+        [73.42, 110.0, 146.83].forEach((freq, i) => {
+          const osc = c.createOscillator();
+          osc.type = 'sawtooth';
+          osc.frequency.setValueAtTime(freq, now);
+          osc.frequency.linearRampToValueAtTime(freq * 0.96, now + 2.25);
+          osc.detune.value = (i - 1) * 6;
+          const vg = c.createGain();
+          vg.gain.value = i === 0 ? 0.55 : 0.28;
+          osc.connect(vg);
+          vg.connect(hornFilter);
+          osc.start(now);
+          osc.stop(now + 2.4);
+        });
+      }
+
+      function dispose() {
+        if (droneTimer) { clearInterval(droneTimer); droneTimer = null; }
+        if (sonarTimer) { clearTimeout(sonarTimer); sonarTimer = null; }
+        if (ctx) { ctx.close().catch(() => {}); ctx = null; }
+      }
+
+      return { unlock, setMuted, toggleMute, playRadarClick, playSplash, playExplosion, playShipSunkHorn, dispose };
+    })();
+
+    if (soundBtn) {
+      soundBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        NavalAudio.toggleMute();
+      });
+    }
+    window.addEventListener('pagehide', () => NavalAudio.dispose());
+    ['pointerdown', 'touchstart', 'keydown'].forEach((evt) => {
+      window.addEventListener(evt, () => NavalAudio.unlock(), { once: true, passive: true });
+    });
 
     // =========================================================================
     // SCENE, RENDERER, STUDIO BACKDROP, CAMERA & LIGHTING
@@ -276,20 +759,24 @@
     // =========================================================================
     // PROCEDURAL SEAMLESS NORMAL MAP & REALISTIC WATER
     // =========================================================================
-    function createProceduralWaterNormalsTexture(size = 256) {
+    function createProceduralWaterNormalsTexture(size = 512) {
       const heights = new Float32Array(size * size);
       const tau = Math.PI * 2;
       const octaves = [
         { kx: 2, ky: 1, amp: 0.34, phase: 0.3 },
-        { kx: -1, ky: 3, amp: 0.28, phase: 1.7 },
-        { kx: 4, ky: -2, amp: 0.20, phase: 2.9 },
-        { kx: -3, ky: -4, amp: 0.16, phase: 0.8 },
-        { kx: 6, ky: 3, amp: 0.11, phase: 4.1 },
-        { kx: -5, ky: 6, amp: 0.09, phase: 5.2 },
-        { kx: 8, ky: -5, amp: 0.06, phase: 1.2 },
-        { kx: 2, ky: -9, amp: 0.05, phase: 3.6 },
-        { kx: 11, ky: 7, amp: 0.035, phase: 2.1 },
-        { kx: -10, ky: 11, amp: 0.03, phase: 4.7 },
+        { kx: -1, ky: 3, amp: 0.30, phase: 1.7 },
+        { kx: 4, ky: -2, amp: 0.24, phase: 2.9 },
+        { kx: -3, ky: -4, amp: 0.20, phase: 0.8 },
+        { kx: 6, ky: 3, amp: 0.14, phase: 4.1 },
+        { kx: -5, ky: 6, amp: 0.12, phase: 5.2 },
+        { kx: 8, ky: -5, amp: 0.09, phase: 1.2 },
+        { kx: 2, ky: -9, amp: 0.075, phase: 3.6 },
+        { kx: 11, ky: 7, amp: 0.06, phase: 2.1 },
+        { kx: -10, ky: 11, amp: 0.05, phase: 4.7 },
+        { kx: 14, ky: -9, amp: 0.038, phase: 0.9 },
+        { kx: -13, ky: -12, amp: 0.032, phase: 3.1 },
+        { kx: 17, ky: 11, amp: 0.024, phase: 5.5 },
+        { kx: -16, ky: 15, amp: 0.020, phase: 1.4 },
       ];
 
       for (let y = 0; y < size; y++) {
@@ -300,7 +787,7 @@
           for (let i = 0; i < octaves.length; i++) {
             const o = octaves[i];
             h += Math.sin(u * o.kx + v * o.ky + o.phase) * o.amp;
-            h += Math.cos(u * o.ky - v * o.kx + o.phase * 1.37) * (o.amp * 0.65);
+            h += Math.cos(u * o.ky - v * o.kx + o.phase * 1.37) * (o.amp * 0.68);
           }
           heights[y * size + x] = h;
         }
@@ -312,7 +799,7 @@
       const ctx = canvas.getContext('2d');
       const img = ctx.createImageData(size, size);
       const data = img.data;
-      const strength = 2.6;
+      const strength = 3.8;
 
       for (let y = 0; y < size; y++) {
         const ym = (y - 1 + size) % size;
@@ -342,12 +829,12 @@
       const tex = new THREE.CanvasTexture(canvas);
       tex.wrapS = THREE.RepeatWrapping;
       tex.wrapT = THREE.RepeatWrapping;
-      tex.anisotropy = Math.min(renderer.capabilities.getMaxAnisotropy(), 4);
+      tex.anisotropy = Math.min(renderer.capabilities.getMaxAnisotropy(), 8);
       tex.needsUpdate = true;
       return tex;
     }
 
-    const waterNormals = createProceduralWaterNormalsTexture(256);
+    const waterNormals = createProceduralWaterNormalsTexture(512);
 
     // =========================================================================
     // COORDINATE STRIP & NAMEPLATE CANVAS TEXTURES
@@ -534,37 +1021,112 @@
     basePlaque.position.set(0, 0.02, 5.96);
     playerBoard.group.add(basePlaque);
 
-    // Realistic Three.js Water inside player's horizontal base tray
+    // Bright cerulean sunlit seabed directly under translucent Water so dark-gray hulls pop crisply
+    function createOceanBedTexture() {
+      const c = document.createElement('canvas');
+      c.width = 512;
+      c.height = 512;
+      const ctx = c.getContext('2d');
+      const g = ctx.createRadialGradient(256, 256, 30, 256, 256, 360);
+      g.addColorStop(0, '#0ea5e9');
+      g.addColorStop(0.55, '#0284c7');
+      g.addColorStop(1, '#0369a1');
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, 512, 512);
+      return new THREE.CanvasTexture(c);
+    }
+    const oceanBed = new THREE.Mesh(
+      new THREE.PlaneGeometry(10.0, 10.0),
+      new THREE.MeshBasicMaterial({ map: createOceanBedTexture() })
+    );
+    oceanBed.rotation.x = -Math.PI / 2;
+    oceanBed.position.y = -0.02;
+    playerBoard.group.add(oceanBed);
+
+    // Vivid, bright sunlit Three.js Water inside player's horizontal base tray
     const playerWater = new Water(new THREE.PlaneGeometry(10.0, 10.0), {
       textureWidth: 512,
       textureHeight: 512,
       waterNormals,
       sunDirection: keyLight.position.clone().normalize(),
-      sunColor: 0xfff7ed,
-      waterColor: 0x004f7c,
-      distortionScale: 2.0,
+      sunColor: 0xe0f2fe,
+      waterColor: 0x0284c7,
+      distortionScale: 2.8,
       clipBias: 0.003,
       fog: scene.fog !== undefined,
     });
     playerWater.rotation.x = -Math.PI / 2;
     playerWater.position.y = 0.0;
     playerWater.receiveShadow = true;
+    playerWater.material.transparent = true;
     if (playerWater.material?.uniforms?.size) {
-      playerWater.material.uniforms.size.value = 3.2;
+      playerWater.material.uniforms.size.value = 2.6;
+    }
+    if (playerWater.material?.uniforms?.alpha) {
+      playerWater.material.uniforms.alpha.value = 0.72;
     }
     playerBoard.group.add(playerWater);
 
-    // Crisp raised 3D grid dividers sitting cleanly above the water surface
+    // Dual-frequency scrolling cyan-blue surface ripple & sun-glint shimmer overlay
+    const rippleShimmerUniforms = {
+      uTime: { value: 0 },
+      uNormals: { value: waterNormals },
+    };
+    const rippleShimmerMat = new THREE.ShaderMaterial({
+      uniforms: rippleShimmerUniforms,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      vertexShader: `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform float uTime;
+        uniform sampler2D uNormals;
+        varying vec2 vUv;
+        void main() {
+          // Two overlapping scrolled frequencies for realistic moving rolling ripples & sun glints
+          vec2 uv1 = vUv * 2.4 + vec2(uTime * 0.032, uTime * 0.021);
+          vec2 uv2 = vUv * 3.7 + vec2(-uTime * 0.024, uTime * 0.037);
+          vec3 n1 = texture2D(uNormals, uv1).rgb * 2.0 - 1.0;
+          vec3 n2 = texture2D(uNormals, uv2).rgb * 2.0 - 1.0;
+          vec3 n = normalize(vec3(n1.xy * 0.55 + n2.xy * 0.45, 1.0));
+
+          vec3 sunDir = normalize(vec3(0.35, 0.72, 0.58));
+          vec3 viewDir = normalize(vec3(0.0, 0.85, 0.52));
+          vec3 halfVec = normalize(sunDir + viewDir);
+          float spec = pow(max(dot(n, halfVec), 0.0), 18.0);
+          float crest = smoothstep(0.08, 0.48, length(n.xy));
+
+          vec3 cyanCol = vec3(0.22, 0.74, 0.97); // #38bdf8
+          vec3 glintCol = vec3(0.88, 0.95, 1.00); // #e0f2fe
+          vec3 color = cyanCol * crest * 0.24 + glintCol * spec * 0.72;
+          float alpha = clamp(crest * 0.22 + spec * 0.65, 0.0, 0.75);
+          gl_FragColor = vec4(color, alpha);
+        }
+      `,
+    });
+    const rippleShimmer = new THREE.Mesh(new THREE.PlaneGeometry(10.0, 10.0), rippleShimmerMat);
+    rippleShimmer.rotation.x = -Math.PI / 2;
+    rippleShimmer.position.y = 0.012;
+    rippleShimmer.renderOrder = 1;
+    playerBoard.group.add(rippleShimmer);
+
+    // Crisp raised 3D grid dividers sitting cleanly above the bright blue water surface
     const hDividerGroup = new THREE.Group();
     const hBarThick = 0.042;
     const hBarHeight = 0.055;
     for (let i = 0; i <= GRID_SIZE; i++) {
       const pos = i - 5.0;
       const xBar = new THREE.Mesh(new THREE.BoxGeometry(10.0, hBarHeight, hBarThick), gridBarMat);
-      xBar.position.set(0, 0.045, pos);
+      xBar.position.set(0, 0.055, pos);
       hDividerGroup.add(xBar);
       const zBar = new THREE.Mesh(new THREE.BoxGeometry(hBarThick, hBarHeight, 10.0), gridBarMat);
-      zBar.position.set(pos, 0.045, 0);
+      zBar.position.set(pos, 0.055, 0);
       hDividerGroup.add(zBar);
     }
     playerBoard.group.add(hDividerGroup);
@@ -1254,6 +1816,29 @@
       return g;
     }
 
+    function createContactShadowTexture() {
+      const c = document.createElement('canvas');
+      c.width = 256;
+      c.height = 128;
+      const ctx = c.getContext('2d');
+      ctx.clearRect(0, 0, 256, 128);
+      ctx.save();
+      ctx.translate(128, 64);
+      ctx.scale(1.0, 0.5);
+      const grad = ctx.createRadialGradient(0, 0, 14, 0, 0, 118);
+      grad.addColorStop(0, 'rgba(2, 16, 36, 0.62)');
+      grad.addColorStop(0.55, 'rgba(3, 24, 52, 0.34)');
+      grad.addColorStop(1, 'rgba(3, 24, 52, 0.0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(0, 0, 118, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+      return new THREE.CanvasTexture(c);
+    }
+
+    const sharedContactShadowTex = createContactShadowTexture();
+
     function buildShipMesh(shipType) {
       const root = new THREE.Group();
       const model = new THREE.Group();
@@ -1263,17 +1848,18 @@
       const turrets = [];
       const reg = (m) => { materials.push(m); return m; };
 
+      // Rich naval dark-gray hulls pop crisply against the vivid ocean blue water
       const hullBaseColor = {
-        CARRIER: 0x7c8ea3,
-        BATTLESHIP: 0x8494a7,
-        CRUISER: 0x8b9bb0,
-        SUBMARINE: 0x64748b,
-        DESTROYER: 0x94a3b8,
-      }[shipType] || 0x8494a7;
+        CARRIER: 0x4b5c70,
+        BATTLESHIP: 0x526275,
+        CRUISER: 0x596b7f,
+        SUBMARINE: 0x3b4859,
+        DESTROYER: 0x607185,
+      }[shipType] || 0x526275;
 
-      const hullMat = reg(new THREE.MeshStandardMaterial({ color: hullBaseColor, metalness: 0.28, roughness: 0.46 }));
-      const darkSteelMat = reg(new THREE.MeshStandardMaterial({ color: 0x475569, metalness: 0.34, roughness: 0.44 }));
-      const superMat = reg(new THREE.MeshStandardMaterial({ color: 0xb6c3d1, metalness: 0.22, roughness: 0.48 }));
+      const hullMat = reg(new THREE.MeshStandardMaterial({ color: hullBaseColor, metalness: 0.30, roughness: 0.44 }));
+      const darkSteelMat = reg(new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.36, roughness: 0.42 }));
+      const superMat = reg(new THREE.MeshStandardMaterial({ color: 0x9fb0c4, metalness: 0.24, roughness: 0.46 }));
       const accentMat = reg(new THREE.MeshStandardMaterial({
         color: 0x38bdf8,
         emissive: 0x0284c7,
@@ -1394,10 +1980,28 @@
         turrets.push(t1);
       }
 
+      // Soft contact shadow decal right on the water surface beneath each hull
+      const shadowW = size + 0.55;
+      const shadowD = shipType === 'CARRIER' ? 1.55 : shipType === 'SUBMARINE' ? 1.1 : 1.32;
+      const contactShadow = new THREE.Mesh(
+        new THREE.PlaneGeometry(shadowW, shadowD),
+        new THREE.MeshBasicMaterial({
+          map: sharedContactShadowTex,
+          transparent: true,
+          opacity: 0.72,
+          depthWrite: false,
+        })
+      );
+      contactShadow.rotation.x = -Math.PI / 2;
+      contactShadow.position.set(0, -0.08, 0);
+      contactShadow.renderOrder = 2;
+      root.add(contactShadow);
+
       root.userData = {
         shipType,
         size,
         model,
+        contactShadow,
         materials,
         originalColors: materials.map((m) => m.color.clone()),
         turrets,
@@ -1774,7 +2378,7 @@
         if (!obj) {
           obj = buildShipMesh(ship.type);
           const center = shipLocalCenter(ship);
-          obj.position.set(center.x, 0.0, center.z);
+          obj.position.set(center.x, 0.10, center.z);
           const rot = ship.orientation === 'HORIZONTAL' ? 0 : -Math.PI / 2;
           obj.rotation.y = rot;
           obj.userData.targetRotY = rot;
@@ -1810,8 +2414,13 @@
           playerPegMeshes.set(key, peg);
         }
         if (playVfx && !seenEnemyShots.has(key)) {
-          if (shot.outcome === 'miss') spawnOceanMissSplash(shot.row, shot.col);
-          else spawnOceanHitExplosion(shot.row, shot.col, shot.outcome === 'sunk');
+          if (shot.outcome === 'miss') {
+            spawnOceanMissSplash(shot.row, shot.col);
+            NavalAudio.playSplash();
+          } else {
+            spawnOceanHitExplosion(shot.row, shot.col, shot.outcome === 'sunk');
+            NavalAudio.playExplosion(shot.outcome === 'sunk');
+          }
         }
         seenEnemyShots.add(key);
       }
@@ -1840,8 +2449,13 @@
           enemyPegMeshes.set(key, peg);
         }
         if (playVfx && !seenPlayerShots.has(key)) {
-          if (shot.outcome === 'miss') spawnVerticalMissPulse(shot.row, shot.col);
-          else spawnVerticalHitSparks(shot.row, shot.col, shot.outcome === 'sunk');
+          if (shot.outcome === 'miss') {
+            spawnVerticalMissPulse(shot.row, shot.col);
+            NavalAudio.playSplash();
+          } else {
+            spawnVerticalHitSparks(shot.row, shot.col, shot.outcome === 'sunk');
+            NavalAudio.playExplosion(shot.outcome === 'sunk');
+          }
         }
         seenPlayerShots.add(key);
       }
@@ -1859,6 +2473,7 @@
       for (const s of sunkList) {
         current.add(s.type);
         if (playVfx && !seenSet.has(s.type)) {
+          NavalAudio.playShipSunkHorn();
           const cells = shipCells(s);
           cells.forEach((c, idx) => {
             setTimeout(() => {
@@ -2205,6 +2820,7 @@
               hoverReticle.visible = false;
               hoverPill.classList.remove('visible');
               spawnImmediateVerticalPing(hit.row, hit.col);
+              NavalAudio.playRadarClick('fire');
               window.AndroidBridge.onCellFired(hit.row, hit.col);
             }
           }
@@ -2283,10 +2899,18 @@
         }
       },
       setCameraMode(mode) {
+        NavalAudio.playRadarClick('ui');
         setCameraMode(mode, false);
       },
       rotateSelected() {
+        NavalAudio.playRadarClick('ui');
         rotateShipSmart(appState.selectedShipType);
+      },
+      setMuted(muted) {
+        NavalAudio.setMuted(muted);
+      },
+      toggleMute() {
+        return NavalAudio.toggleMute();
       },
     };
 
@@ -2311,28 +2935,38 @@
         if (ud.isSunk) {
           ud.sunkProgress = Math.min(1, ud.sunkProgress + dt * 0.65);
           const ease = 1 - Math.pow(1 - ud.sunkProgress, 3);
-          obj.position.y = THREE.MathUtils.lerp(0.0, -0.22, ease);
+          obj.position.y = THREE.MathUtils.lerp(0.10, -0.20, ease);
           ud.model.rotation.z = THREE.MathUtils.lerp(0, 0.20, ease);
           ud.model.rotation.x = THREE.MathUtils.lerp(0, 0.14, ease);
           ud.materials.forEach((mat, idx) => {
             mat.color.lerpColors(ud.originalColors[idx], new THREE.Color(0x1f242c), ease * 0.80);
             if (mat.emissiveIntensity !== undefined) mat.emissiveIntensity *= (1 - ease * 0.5);
           });
+          if (ud.contactShadow) {
+            ud.contactShadow.position.y = 0.02 - obj.position.y;
+            ud.contactShadow.material.opacity = 0.72 * (1 - ease * 0.8);
+          }
         } else {
           if (ud.sunkProgress > 0) {
             ud.sunkProgress = 0;
             ud.model.rotation.set(0, 0, 0);
             ud.materials.forEach((mat, idx) => { mat.color.copy(ud.originalColors[idx]); });
+            if (ud.contactShadow) ud.contactShadow.material.opacity = 0.72;
           }
           if (!isDraggingThis) {
             const wh = sampleWaveHeight(obj.position.x, obj.position.z, time);
-            obj.position.y = THREE.MathUtils.lerp(obj.position.y, wh + 0.015, 0.25);
-            ud.model.rotation.x = Math.sin(time * 1.15 + ud.bobPhase) * 0.018;
-            ud.model.rotation.z = Math.cos(time * 0.92 + ud.bobPhase * 1.3) * 0.016;
+            const targetY = Math.max(0.08, Math.min(0.125, 0.10 + wh));
+            obj.position.y = THREE.MathUtils.lerp(obj.position.y, targetY, 0.25);
+            ud.model.rotation.x = Math.sin(time * 1.18 + ud.bobPhase) * 0.022;
+            ud.model.rotation.z = Math.cos(time * 0.94 + ud.bobPhase * 1.3) * 0.019;
             ud.turrets.forEach((t, idx) => {
               const base = idx === 2 ? Math.PI : 0;
               t.rotation.y = base + Math.sin(time * 0.45 + ud.bobPhase + idx) * 0.20;
             });
+          }
+          if (ud.contactShadow) {
+            // Keep contact shadow floating just above water surface beneath the raised hull
+            ud.contactShadow.position.y = 0.02 - obj.position.y;
           }
         }
       }
@@ -2405,8 +3039,12 @@
       const time = clock.elapsedTime;
 
       if (playerWater.material?.uniforms?.time) {
-        playerWater.material.uniforms.time.value = time * 0.6;
+        playerWater.material.uniforms.time.value = time * 0.85;
       }
+      // Smoothly scroll normal map across two overlapping frequencies
+      waterNormals.offset.x = (time * 0.022) % 1;
+      waterNormals.offset.y = (time * 0.015) % 1;
+      rippleShimmerUniforms.uTime.value = time;
       scopeSweepUniforms.uTime.value = time;
       gridSweepUniforms.uTime.value = time;
 

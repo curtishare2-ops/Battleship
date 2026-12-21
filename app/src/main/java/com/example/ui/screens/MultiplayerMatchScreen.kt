@@ -19,6 +19,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.HourglassTop
@@ -106,6 +108,7 @@ fun MultiplayerMatchScreen(
   var selectedBoardTab by remember { mutableIntStateOf(0) }
   var use2DFallback by remember { mutableStateOf(false) }
   var activeCameraMode by remember { mutableStateOf("setup") }
+  var isMuted by remember { mutableStateOf(false) }
 
   val match = (matchState as? UiState.Success)?.data
   val iAmHost = match?.hostUid == currentUserId
@@ -179,6 +182,24 @@ fun MultiplayerMatchScreen(
                 imageVector = Icons.Filled.Flag,
                 contentDescription = "Forfeit or cancel match",
                 tint = TorpedoCoral,
+              )
+            }
+          }
+          if (!use2DFallback && match != null && match.status != "waiting") {
+            IconButton(
+              onClick = {
+                val next = !isMuted
+                isMuted = next
+                controller.setMuted(next)
+              },
+              modifier = Modifier
+                .size(48.dp)
+                .testTag("mp_sound_toggle_button"),
+            ) {
+              Icon(
+                imageVector = if (isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                contentDescription = if (isMuted) "Unmute sound" else "Mute sound",
+                tint = if (isMuted) SteelMist else RadarCyan,
               )
             }
           }
@@ -432,6 +453,7 @@ fun MultiplayerMatchScreen(
                   onPlacementBlocked = viewModel::setPlacementError,
                   onOrientationChanged = viewModel::setPlacementOrientation,
                   onSwitchTo2D = { use2DFallback = true },
+                  onMuteChanged = { isMuted = it },
                   modifier = Modifier.fillMaxSize(),
                 )
 

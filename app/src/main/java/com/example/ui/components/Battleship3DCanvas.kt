@@ -92,6 +92,24 @@ class Battleship3DController {
     }
   }
 
+  fun setMuted(muted: Boolean) {
+    webView?.post {
+      webView?.evaluateJavascript(
+        "window.Battleship3D && window.Battleship3D.setMuted($muted);",
+        null,
+      )
+    }
+  }
+
+  fun toggleMute() {
+    webView?.post {
+      webView?.evaluateJavascript(
+        "window.Battleship3D && window.Battleship3D.toggleMute();",
+        null,
+      )
+    }
+  }
+
   internal fun pushState(json: String) {
     val quoted = JSONObject.quote(json)
     webView?.post {
@@ -198,6 +216,7 @@ private class BattleshipAndroidBridge(
   private val onPlacementBlockedCallback: (String) -> Unit,
   private val onOrientationChangedCallback: (Orientation) -> Unit,
   private val onLoadErrorCallback: (String) -> Unit,
+  private val onMuteChangedCallback: (Boolean) -> Unit = {},
 ) {
   private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -243,6 +262,11 @@ private class BattleshipAndroidBridge(
   fun onLoadError(message: String) {
     mainHandler.post { onLoadErrorCallback(message) }
   }
+
+  @JavascriptInterface
+  fun onMuteChanged(muted: Boolean) {
+    mainHandler.post { onMuteChangedCallback(muted) }
+  }
 }
 
 @SuppressLint("SetJavaScriptEnabled")
@@ -256,6 +280,7 @@ fun Battleship3DCanvas(
   onPlacementBlocked: (String) -> Unit,
   onOrientationChanged: (Orientation) -> Unit,
   onSwitchTo2D: (() -> Unit)? = null,
+  onMuteChanged: ((Boolean) -> Unit)? = null,
   modifier: Modifier = Modifier,
 ) {
   val context = LocalContext.current
@@ -265,6 +290,7 @@ fun Battleship3DCanvas(
   val currentOnShipSelected by rememberUpdatedState(onShipSelected)
   val currentOnPlacementBlocked by rememberUpdatedState(onPlacementBlocked)
   val currentOnOrientationChanged by rememberUpdatedState(onOrientationChanged)
+  val currentOnMuteChanged by rememberUpdatedState(onMuteChanged)
 
   var isReady by remember { mutableStateOf(false) }
   var errorMessage by remember { mutableStateOf<String?>(null) }
@@ -435,6 +461,7 @@ fun Battleship3DCanvas(
               onPlacementBlockedCallback = { msg -> currentOnPlacementBlocked(msg) },
               onOrientationChangedCallback = { orient -> currentOnOrientationChanged(orient) },
               onLoadErrorCallback = { msg -> errorMessage = msg },
+              onMuteChangedCallback = { muted -> currentOnMuteChanged?.invoke(muted) },
             ),
             "AndroidBridge",
           )

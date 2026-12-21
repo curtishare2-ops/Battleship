@@ -18,6 +18,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.ViewInAr
 import androidx.compose.material3.Button
@@ -86,6 +88,7 @@ fun SinglePlayerScreen(
   var use2DFallback by remember { mutableStateOf(false) }
   var selectedBoardTab by remember { mutableIntStateOf(0) }
   var activeCameraMode by remember { mutableStateOf("setup") }
+  var isMuted by remember { mutableStateOf(false) }
 
   LaunchedEffect(state.phase) {
     activeCameraMode = when (state.phase) {
@@ -189,6 +192,24 @@ fun SinglePlayerScreen(
               )
             }
           }
+          if (!use2DFallback) {
+            IconButton(
+              onClick = {
+                val next = !isMuted
+                isMuted = next
+                controller.setMuted(next)
+              },
+              modifier = Modifier
+                .size(48.dp)
+                .testTag("sound_toggle_button"),
+            ) {
+              Icon(
+                imageVector = if (isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                contentDescription = if (isMuted) "Unmute sound" else "Mute sound",
+                tint = if (isMuted) SteelMist else RadarCyan,
+              )
+            }
+          }
         },
         colors = TopAppBarDefaults.topAppBarColors(containerColor = SonarSlate),
       )
@@ -222,6 +243,7 @@ fun SinglePlayerScreen(
           onPlacementBlocked = viewModel::setPlacementError,
           onOrientationChanged = viewModel::setOrientation,
           onSwitchTo2D = { use2DFallback = true },
+          onMuteChanged = { isMuted = it },
           modifier = Modifier.fillMaxSize(),
         )
 
